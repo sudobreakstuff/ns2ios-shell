@@ -48,7 +48,7 @@ permissions:
   contents: write           # creating releases
 
 concurrency:
-  group: shell-build
+  group: shell-build-${{ inputs.runner || 'default' }}
   cancel-in-progress: false
 
 jobs:
