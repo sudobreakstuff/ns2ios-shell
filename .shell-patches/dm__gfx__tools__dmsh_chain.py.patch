@@ -1,6 +1,15 @@
 diff --git a/dm/gfx/tools/dmsh_chain.py b/dm/gfx/tools/dmsh_chain.py
 --- a/dm/gfx/tools/dmsh_chain.py
 +++ b/dm/gfx/tools/dmsh_chain.py
+@@ -28,7 +28,7 @@
+     'Constants.cs', 'ShaderProgramInfo.cs', 'TextureDescriptor.cs',
+     'Translation/Optimizations/BindlessElimination.cs', 'Translation/Optimizations/Optimizer.cs',
+     'Translation/Optimizations/GlobalToStorage.cs', 'CodeGen/Spirv/SpirvGenerator.cs')]
+-FILES += ['tools/' + f for f in ('dmsh_rt.py', 'dmsh_rt_build.py', 'dmsh_rt_compile.py', 'shader_split.py', 'shader_binary.py', 'dmsh_wrap.py', 'visual_concepts.py', 'spelunky_assets.py', 'halley_pack.py', 'vfs3.py', 'drp.py', 'parc.py', 'iga.py', 'diesel_bundle.py')]
++FILES += ['tools/' + f for f in ('dmsh_rt.py', 'dmsh_rt_build.py', 'dmsh_rt_compile.py', 'shader_split.py', 'shader_binary.py', 'dmsh_wrap.py', 'visual_concepts.py', 'spelunky_assets.py', 'halley_pack.py', 'vfs3.py', 'drp.py', 'parc.py', 'iga.py')]
+ FILES += ['../tools/decomp.py']
+ FILES += ['../third_party/ryujinx/src/Ryujinx.Graphics.Shader/' + f for f in (
+     'IGpuAccessor.cs', 'Decoders/DecoderAmpere.cs', 'Instructions/InstEmitAmpere.cs',
 @@ -79,17 +79,28 @@
  XLATE_DIR = os.path.dirname(os.environ.get('XLATE', os.path.join(HERE, 'dmsh_xlate_bin/dmsh_xlate')))
  # spirv-cross likewise: the in-repo build (spirv_cross_bin/build.sh, a pinned upstream commit) that matches the lock file, not the one on PATH, so every Mac converts with the same build
