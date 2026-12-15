@@ -23,6 +23,10 @@ on:
       publish:
         description: 'Publish a release (leave off to only build the artifacts)'
         type: boolean
+      runner:
+        description: 'Runner label override (e.g. macos-26, macos-15, xcode-27)'
+        type: string
+        default: ''
         default: false
   push:
     branches: [main]
@@ -284,7 +288,7 @@ jobs:
     # xcode-27, not macos-26: upstream's iOS code now uses an iOS 27 API (CMMotionManager.deviceMotionBody, cca3333), and
     # @available(iOS 27, *) guards the call, not the symbol -- with the macos-26 image's iOS 26.5 SDK the build stops at
     # "property 'deviceMotionBody' not found on object of type 'CMMotionManager *'" and nothing can be published.
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner != '' && inputs.runner || 'macos-15' }}
     timeout-minutes: 60
     outputs:
       version: ${{ steps.tree.outputs.version }}
@@ -521,8 +525,15 @@ jobs:
           cd "$TREE"
           echo "tree: $PWD"
           ls -l dm/ios/tools/shell_build.sh dm/games/0000000000000000/game.tsv
-          sudo xcode-select -s /Applications/Xcode_26.3.app
-          SDK=$(xcrun --sdk iphoneos --show-sdk-version)
+          SDK=$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo 0)
+          if [ "${SDK%%.*}" -lt 26 ]; then
+            for app in /Applications/Xcode_26.6.app /Applications/Xcode_26.5.app /Applications/Xcode_26.4.1.app /Applications/Xcode_26.3.app; do
+              [ -d "$app" ] || continue
+              sudo xcode-select -s "$app"
+              SDK=$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo 0)
+              [ "${SDK%%.*}" -ge 26 ] && break
+            done
+          fi
           echo "iOS SDK $SDK"
           test "${SDK%%.*}" -ge 26 || { echo "::error::iOS 26 SDK required, runner has $SDK"; exit 1; }
           bash dm/ios/tools/shell_build.sh 2>&1 | tee "$RUNNER_TEMP/shell.out"

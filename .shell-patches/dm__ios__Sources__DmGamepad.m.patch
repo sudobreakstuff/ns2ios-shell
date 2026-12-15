@@ -40,7 +40,19 @@ diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
  }
  static BOOL kbd_clear_locked(void) {
      BOOL had = g_kbd_btn || g_kbd_w || g_kbd_a || g_kbd_s || g_kbd_d || g_kbd_rl || g_kbd_ru || g_kbd_rr || g_kbd_rd;
-@@ -264,10 +262,9 @@
+@@ -175,7 +173,11 @@
+     if (!g_motion.deviceMotionAvailable) { LOG("front end: no device motion, the phone's gyro is not used"); return; }
+     LOG("front end: the phone's gyro drives the controller's six-axis sensor %s", mode < 0 ? "while no controller supplies fresh motion" : "always (DM_PHONE_MOTION=1)");
+     g_motion.deviceMotionUpdateInterval = 1.0 / 100;
++#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000
+     if (@available(iOS 27.0, *)) { g_motion.deviceMotionBody = body; g_motion_body = YES; LOG("front end: the phone's motion comes in the pad view's frame (deviceMotionBody)"); }
++#else
++    (void)body;
++#endif
+     NSOperationQueue *q = [NSOperationQueue new]; q.maxConcurrentOperationCount = 1;
+     [g_motion startDeviceMotionUpdatesToQueue:q withHandler:^(CMDeviceMotion *d, NSError *err) {
+         (void)err; if (!d) return;
+@@ -264,10 +266,9 @@
      unsigned _hapticSticks;
      BOOL _stickShown;                              // the left stick was held at the last refresh
      BOOL _tap;                                     // Tap mode (no controls, every touch to the game)
@@ -53,7 +65,7 @@ diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
      GCKeyboard *_keyboard;                         // coalesced physical keyboard (GameController)
      NSHashTable<id> *_textEditing;                 // active UITextField / UITextView editors; weak so a deallocated field never sticks editing on
      DmLayout _layout;
-@@ -360,6 +357,10 @@
+@@ -360,6 +361,10 @@
          [_menu addAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; [weakSelf showMenu]; }] forControlEvents:UIControlEventTouchDown];
          [_menu addAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; [weakSelf reset]; kbd_reset(); }] forControlEvents:UIControlEventMenuActionTriggered];   // the menu opens: release every key and touch first
          [self addSubview:_menu];
@@ -64,7 +76,7 @@ diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
          const char *menuMode = getenv("DM_MENU_BUTTON");
          if (menuMode && !strcmp(menuMode, "off")) _menuMode = DmMenuModeOff;
          else if (menuMode && !strcmp(menuMode, "fade")) _menuMode = DmMenuModeFade;
-@@ -367,7 +368,8 @@
+@@ -367,7 +372,8 @@
          _menu.hidden = _menuMode == DmMenuModeOff;   // read once per start: the gear is the only way into the in-game menu, so that menu does not offer this switch
          [self showMenu];
          NSNumber *saved = [NSUserDefaults.standardUserDefaults objectForKey:k_layout_key];
@@ -74,7 +86,7 @@ diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
          _tap = l == 2 && dm_opmode() == 0;   // Tap only in handheld mode (env.txt's DM_OPMODE may have changed it)
          [self applyOpacity];
          [self applyLayout];
-@@ -801,22 +803,9 @@
+@@ -801,22 +807,9 @@
      }
      return v == self && front_web_touch() && ![self controlAt:p] ? nil : v;
  }
@@ -97,7 +109,7 @@ diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
      for (UITouch *t in ts) {
          if (_padOff) { game |= [self gameBegin:t]; continue; }
          CGPoint p = [t locationInView:self];
-@@ -950,11 +939,11 @@
+@@ -950,11 +943,11 @@
  }
  
  - (void)updateControlsVisibility {
@@ -111,7 +123,7 @@ diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
      [self setNeedsLayout];   // recheck the movable gear against visible/hidden controls
  }
  - (BOOL)keyboardAllowed {
-@@ -973,10 +962,7 @@
+@@ -973,10 +966,7 @@
      BOOL cmd = [keyboard buttonForKeyCode:GCKeyCodeLeftGUI].isPressed || [keyboard buttonForKeyCode:GCKeyCodeRightGUI].isPressed;
      if (pressed && (cmd || keyCode == GCKeyCodeLeftGUI || keyCode == GCKeyCodeRightGUI)) return;
      BOOL shift = [keyboard buttonForKeyCode:GCKeyCodeLeftShift].isPressed || [keyboard buttonForKeyCode:GCKeyCodeRightShift].isPressed;
@@ -123,7 +135,7 @@ diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
  }
  - (void)keyboardChanged:(NSNotification *)note {
      if (!NSThread.isMainThread) {
-@@ -991,7 +977,6 @@
+@@ -991,7 +981,6 @@
      if (gone && was && gone != was && now == was) return;   // stale disconnect for an earlier keyboard
      if (was && was != now && g_kbd_owner == self) was.keyboardInput.keyChangedHandler = nil;
      _keyboard = now;
@@ -131,7 +143,7 @@ diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
      kbd_reset();
      if (now != was) {
          if (now) LOG("front end: physical keyboard connected (%s)", now.vendorName.UTF8String ?: "keyboard");
-@@ -1033,7 +1018,6 @@
+@@ -1033,7 +1022,6 @@
  // gyro; the phone's gyro is player 1's. With DM_PAD_MERGE=1 every controller is player 1, as before (the last one moved wins). With DM_PAD_PRESS_TO_JOIN=1 a controller is
  // no player until one of its buttons is pressed, then it is the lowest player free (pad_slot_take_lowest), as on the Mac: the players choose their order
  static pad_slots g_slots;
@@ -139,7 +151,7 @@ diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
  static GCController *g_held[DM_PLAYERS];   // the controller of each slot, kept alive while it holds it (the slot table keys on its pointer)
  static int g_merge, g_press_to_join;
  static const char *pad_name(GCController *c);
-@@ -1045,7 +1029,6 @@
+@@ -1045,7 +1033,6 @@
  static int g_merge_s2_rumble;   // DM_PAD_MERGE: player 1's rumble goes to the Switch 2 pads (merge_rumble_to_s2)
  static void merge_rumble_to_s2(int on);
  static void pad_report(GCController *c, uint64_t m, float lx, float ly, float rx, float ry) {
@@ -147,7 +159,7 @@ diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
      int p = g_merge ? 0 : pad_slot_of(&g_slots, (__bridge const void *)c); if (p < 0 && !g_press_to_join) return;
      if (p < 0) {   // DM_PAD_PRESS_TO_JOIN=1: it joins at its first button, a press the game also gets
          char nb[16];
-@@ -1154,9 +1137,6 @@
+@@ -1154,9 +1141,6 @@
  static const dm_switch2_front g_s2front;
  static int g_s2_off;   // the app is in the background or resigning: no Switch 2 input reaches the game
  static void pads_start(void) {
@@ -157,7 +169,7 @@ diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
      const char *e = getenv("DM_PAD_MERGE"); g_merge = e && atoi(e);
      e = getenv("DM_PAD_PRESS_TO_JOIN"); g_press_to_join = !g_merge && e && atoi(e);
      LOG("front end: %s", g_merge ? "every controller is player 1 (DM_PAD_MERGE)" : "each controller is a player of its own, the touch gamepad plays with player 1");
-@@ -1242,11 +1222,7 @@
+@@ -1242,11 +1226,7 @@
          if (!usable || g_merge) LOG("controller %s: %s%s", gone ? "disconnected" : "connected", pad_name(c), usable ? "" : " (no supported gamepad profile: not used)");
      }
      BOOL any = g_merge ? pads_merged(gone) : pads_slotted(gone);
@@ -170,7 +182,7 @@ diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
  }
  @end
  
-@@ -1377,7 +1353,6 @@
+@@ -1377,7 +1357,6 @@
      g_s2_cap_held = cap;
      int p = s2pad_player(d);
      uint64_t m; int32_t st[4]; if (!s2_pad_input(&d->st, &m, st)) return;
@@ -178,7 +190,7 @@ diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
      if (p < 0) {   // DM_PAD_PRESS_TO_JOIN=1: it joins at its first button, as a GameController one does (pad_report)
          char nb[16];
          if (!g_press_to_join || !m) return;
-@@ -1417,7 +1392,7 @@
+@@ -1417,7 +1396,7 @@
      [g_view padsChanged:nil];
      cp_poll();   // one player fewer
  }
