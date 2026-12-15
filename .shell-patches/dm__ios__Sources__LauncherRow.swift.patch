@@ -85,15 +85,7 @@ diff --git a/dm/ios/Sources/LauncherRow.swift b/dm/ios/Sources/LauncherRow.swift
      }
  }
  
-@@ -151,7 +202,6 @@
-         "DM_HDR": "sun.max",
-         "DM_NVN_ANISO": "square.grid.3x3",
-         "DM_LANG": "globe",
--        "DM_AUDIO_MUTE": "speaker.slash",
-         "DM_FULLSCREEN": "macwindow",
-         "DM_PAUSE_ON_FOCUS_LOSS": "pause.circle",
-         "DM_VIEWPORT_CUSTOM": "rectangle.inset.filled",
-@@ -286,18 +336,31 @@
+@@ -286,18 +337,31 @@
          HStack(spacing: 12) {
              RowLabel(icon: Symbols.rows[s.env] ?? "gearshape", changed: changed, changedHelp: "Changed. Tested default: \(defaultLabel)") {
                  HStack(spacing: 6) {
@@ -129,7 +121,7 @@ diff --git a/dm/ios/Sources/LauncherRow.swift b/dm/ios/Sources/LauncherRow.swift
                              .transition(.opacity)
                      }
                  }
-@@ -361,23 +424,28 @@
+@@ -361,23 +425,28 @@
      @State private var shown = false
      @State private var over = false
  
@@ -162,7 +154,7 @@ diff --git a/dm/ios/Sources/LauncherRow.swift b/dm/ios/Sources/LauncherRow.swift
          .popover(isPresented: $shown) {
              // The popover takes its content's ideal size, so the text must report its wrapped height; the scroll view keeps the largest text sizes readable.
              ScrollView {
-@@ -456,7 +524,9 @@
+@@ -456,7 +525,9 @@
              popover.behavior = .applicationDefined
              popover.animates = false
              self.popover = popover
@@ -173,7 +165,7 @@ diff --git a/dm/ios/Sources/LauncherRow.swift b/dm/ios/Sources/LauncherRow.swift
              if let bubble = box.window, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                  bubble.alphaValue = 0
                  NSAnimationContext.runAnimationGroup { $0.duration = 0.15; $0.timingFunction = CAMediaTimingFunction(name: .easeOut); bubble.animator().alphaValue = 1 }
-@@ -682,23 +752,29 @@
+@@ -682,23 +753,29 @@
      }
  }
  
@@ -207,7 +199,7 @@ diff --git a/dm/ios/Sources/LauncherRow.swift b/dm/ios/Sources/LauncherRow.swift
                      .font(.system(size: 11, weight: .semibold))
                      .foregroundStyle(.tertiary)
                      .accessibilityHidden(true)
-@@ -708,7 +784,28 @@
+@@ -708,7 +785,28 @@
          }
          .buttonStyle(PressRow())
          .animation(.snappy(duration: 0.2), value: changed)
@@ -237,7 +229,7 @@ diff --git a/dm/ios/Sources/LauncherRow.swift b/dm/ios/Sources/LauncherRow.swift
      }
  }
  
-@@ -861,10 +958,20 @@
+@@ -861,10 +959,20 @@
  enum EnvFiles {
      struct File { let path: String; let lines: [(key: String, value: String)] }
  
@@ -261,7 +253,7 @@ diff --git a/dm/ios/Sources/LauncherRow.swift b/dm/ios/Sources/LauncherRow.swift
          var paths: [String] = []
          #if os(macOS)
          if let id = Bundle.main.object(forInfoDictionaryKey: "DMTitleID") as? String, !id.isEmpty {
-@@ -876,6 +983,21 @@
+@@ -876,6 +984,21 @@
          }
          #endif
          if let res = Bundle.main.resourcePath { paths.append(res + "/dm/env.txt") }
@@ -283,7 +275,7 @@ diff --git a/dm/ios/Sources/LauncherRow.swift b/dm/ios/Sources/LauncherRow.swift
          var taken = Set<String>()
          return paths.compactMap { path in
              guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
-@@ -883,7 +1005,7 @@
+@@ -883,7 +1006,7 @@
                  let line = raw.trimmingCharacters(in: .whitespaces)
                  guard !line.hasPrefix("#"), let eq = line.firstIndex(of: "="), eq != line.startIndex else { return nil }
                  let key = line[..<eq].trimmingCharacters(in: .whitespaces)
@@ -292,7 +284,7 @@ diff --git a/dm/ios/Sources/LauncherRow.swift b/dm/ios/Sources/LauncherRow.swift
                  let live = key.withCString { getenv($0).map { String(cString: $0) } }
                  return (key, live ?? String(line[line.index(after: eq)...]))
              }
-@@ -897,7 +1019,9 @@
+@@ -897,7 +1020,9 @@
          return path.hasPrefix(NSHomeDirectory() + "/") ? "~" + path.dropFirst(NSHomeDirectory().count) : path
          #else
          if let res = Bundle.main.resourcePath, path.hasPrefix(res + "/") { return "Packed into the app (dm/env.txt)" }
@@ -303,7 +295,7 @@ diff --git a/dm/ios/Sources/LauncherRow.swift b/dm/ios/Sources/LauncherRow.swift
          #endif
      }
  }
-@@ -915,18 +1039,18 @@
+@@ -915,18 +1040,18 @@
          VStack(alignment: .leading, spacing: 0) {
              ForEach(Array(sections.enumerated()), id: \.element) { i, section in
                  let rows = m.rows(in: section, basic: false)
@@ -325,7 +317,7 @@ diff --git a/dm/ios/Sources/LauncherRow.swift b/dm/ios/Sources/LauncherRow.swift
                  ForEach(Array(files.enumerated()), id: \.offset) { i, file in
                      Box {
                          ForEach(file.lines, id: \.key) { line in
-@@ -934,6 +1058,9 @@
+@@ -934,6 +1059,9 @@
                                  Text(line.key).font(.system(.body, design: .monospaced)).lineLimit(1).layoutPriority(1)
                                  if let name = m.settings.first(where: { $0.env == line.key })?.label { Text(name).foregroundStyle(.secondary).lineLimit(1) }
                                  Spacer(minLength: 12)
@@ -335,7 +327,7 @@ diff --git a/dm/ios/Sources/LauncherRow.swift b/dm/ios/Sources/LauncherRow.swift
                                  Text(line.value).font(.system(.body, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                                      #if os(macOS)
                                      .help(line.value)
-@@ -956,16 +1083,10 @@
+@@ -956,16 +1084,10 @@
                      .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, i == files.count - 1 ? 0 : 12)
                  }
              }

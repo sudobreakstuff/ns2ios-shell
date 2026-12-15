@@ -62,11 +62,9 @@
 ~ dm/host/hle_svc.c             # memory layout overridable at run time (DM_MEM_*/DM_APP_POOL); profile mem_map_limit too (DM_MEM_MAP_LIMIT)
 ~ dm/host/hle_oe.c              # profile perf_mode overridable at run time (DM_PERF_BOOST): the shell compiles the placeholder's 0
 ~ dm/host/romfs_identity.h    # the message for a missing or mismatched image says the Files app, not push_romfs.sh: a Windows packer leaves the image beside the IPA
-~ dm/host/hle_os.c              # profile alloc_big_align overridable at run time (DM_ALLOC_BIG_ALIGN): likewise
 ~ dm/host/main.c                # profile game_args overridable at run time (DM_GAME_ARGS): the shell compiles the placeholder's empty string
 ~ dm/host/hle_cheats.c          # DM_CHEATS_ON carries 64 entries, not 16: the launcher's own list is the switch (no Mac panel)
 ~ dm/host/hle_fpslock.c         # profile ue_fps_cvar overridable at run time (DM_UE_FPS_CVAR): the shell compiles the placeholder's t.MaxFPS
-~ dm/gfx/nvn/nvn_obj.h
 ~ dm/gfx/nvn/nvn_mtl.m          # compile MSL source on the device; chain version read from the msl directory name; render_cond / tex_dyn_slots / tex_dirty_upload read from the environment
 ~ dm/gfx/nvn/hle_nvn.c          # profile tex_flush_upload / tex_dirty_upload / render_cond overridable at run time: the shell compiles the placeholder's 0
 ~ dm/gfx/nvn/nvn_refl.m       # the _cb0_40000000 handle fallback stays for the handles BindlessElimination cannot prove read only c2: Final Fantasy Resonance's 187 vertex shaders failed reflection without it (v0.0.0057 aborted)
@@ -75,7 +73,6 @@
 ~ dm/gfx/tools/vk_shaders.py    # --source-only: translate SPIR-V without Apple's Metal compiler (Windows)
 ~ dm/gfx/tools/shader_split.py  # posix separators in the recorded RomFS paths (Windows)
 ~ dm/gfx/tools/uepak.py         # an Unreal pak's Oodle shaders are decoded while the archive is read (decode=), the way shader_split.py already does: no Mac host, no job file to run later
-~ dm/games/game.py              # DM_GAMES_DIR split with os.pathsep: ':' cannot hold a Windows path
 ~ dm/tools/patch_nso.py            # the fork-based scan falls back to serial where there is no fork (Windows): the script works at import time, so spawn cannot stand in
 ~ dm/tools/aes.py                  # bcrypt (CNG) beside CommonCrypto: an encrypted Unreal pak index (OCTOPATH TRAVELER 0) is AES, and macOS is not the only machine that packs
 ~ dm/tools/nx_extract/Program.cs      # wraps the stacked storage in AlignedReadStorage

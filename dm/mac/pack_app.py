@@ -24,14 +24,15 @@ import nso_syms
 import romfs as rfs
 import shader_lib
 import vol_space   # the space a build may write, with what APFS frees on demand
-MODULE_FILES = ('*.patched.bin', '*.fixups.tsv', '*.gates.tsv', '*.cuts.tsv', '*.obs.tsv', '*.changed.tsv', '*.exefs.tsv', 'nro.tsv')   # what the host reads from the module folder (build_ipa.sh copies the same tables but changed.tsv: the iPhone's cheats never write code)
+MODULE_FILES = ('*.bin', '*.tr.idx', '*.fixups.tsv', '*.gates.tsv', '*.cuts.tsv', '*.obs.tsv', '*.changed.tsv', '*.exefs.tsv', 'nro.tsv')   # what the host reads from the module folder: ARM64 (*.patched.bin + tables; build_ipa.sh copies the same tables but changed.tsv: the iPhone's cheats never write code) or ARM32 (*.bin, *.tr.bin, *.tr.idx, *.fixups.tsv)
+ARM32_MODULE_EXTS = ('bin', 'tr.bin', 'tr.idx', 'fixups.tsv')   # arm32_xlate outputs required by loader.c map_image32
 MSL_FILES = ('*.metallib', '*.json', '*.tsv')   # what the host reads from msl/ (not the Mac build's .metal sources or _b_build.json); an NVN game's b-<chain> goes in as one file of them (shader_lib.py)
 # read beside DM_NVN_SHMAP; any of them may be absent (a Vulkan or GL game has no c1_full.tsv). The shader pairs are the pipeline prebuild's (nvn_mtl.m pso_prebuild): without them the
 # app makes no pulling bases, a hybrid draw has no stand-in and a new pipeline compiles on the submit thread (build_ipa.sh copies them into the IPA the same way)
 TABLES = ('shader_map.tsv', 'c1_full.tsv', 'cb_extent.tsv', 'shader_pairs.tsv', 'pso_pairs.tsv')
 MANIFEST_TABLES = ('pso_manifest.tsv.gz', 'pso_manifest.tsv')   # prefer the compressed seed list when both exist
 RUNTIME_TABLES = ('game.tsv', 'shader_facts.tsv', 'bf_want.tsv')
-PSO_FILES = ('*.mtl4a', '*-prewarm-*.keys', 'prebuilt.tsv', 'rest_pairs.tsv', 'archive.tsv', 'prewarm.tsv')   # what the app takes of pso_offline.py's output folder
+PSO_FILES = ('*.mtl4a', '*.keys', 'prebuilt.tsv', 'rest_pairs.tsv', 'archive.tsv', 'prewarm.tsv')   # what the app takes of pso_offline.py's output folder
 EXE = 'nxnative'   # the launcher's file name (Contents/MacOS/nxnative)
 ICON_SIZES = (16, 32, 128, 256, 512)
 DETRITUS = ('.DS_Store',)   # Finder leftovers beside the AppleDouble "._name" files, see detritus() and strip_detritus()
@@ -117,10 +118,11 @@ def build_launcher(out, minos, clang, swiftc, sdk):   # launcher.c's main, the h
              '-o', out, *swift_sources(), *objs, '-framework', 'CoreFoundation', '-framework', 'Foundation', '-framework', 'AppKit', '-framework', 'SwiftUI', '-framework', 'AVFAudio', '-framework', 'CoreAudio', '-framework', 'Network'])
 
 
-def icon_png(jpg, size, png):
-    """One size of the app icon, by sips. An icon it cannot convert stops the pack naming that icon, with sips' first message line. sips exits 0 without writing anything for a
-    file it does not take as an image (an empty one), so its output is checked too: iconutil would fail next, on the temporary iconset, naming neither the icon nor sips"""
-    try: r = subprocess.run(['sips', '-s', 'format', 'png', '-z', str(size), str(size), str(jpg), '--out', str(png)], capture_output=True, text=True)
+def icon_png(jpg, png, *ops, src=None):
+    """A step of the app icon, by sips: the icon, or src (an earlier step's PNG), as a PNG after ops (-c h w crops to the centre, -z h w scales). An icon it cannot convert
+    stops the pack naming that icon, with sips' first message line. sips exits 0 without writing anything for a file it does not take as an image (an empty one), so its
+    output is checked too: iconutil would fail next, on the temporary iconset, naming neither the icon nor sips"""
+    try: r = subprocess.run(['sips', '-s', 'format', 'png', *map(str, ops), str(src or jpg), '--out', str(png)], capture_output=True, text=True)
     except OSError as e: said = str(e)
     else:
         if not r.returncode and png.is_file() and png.stat().st_size > 0: return
@@ -128,12 +130,22 @@ def icon_png(jpg, size, png):
     raise SystemExit(f'sips: cannot convert the icon {jpg} ({said}): --icon (the NSP script\'s --icon / ICON) names another image, a JPEG or PNG')
 
 
-def make_icns(jpg, out):   # the game's icon (256x256 JPEG) at every size an .icns holds
+def make_icns(jpg, out):   # the icon at every size an .icns holds: the game's own (a 256x256 JPEG) or any image --icon gives, such as a front end's cover for a dump (box
+    # art is taller than wide), cut to its centre square first when not square: sips -z alone stretches it, and sips applies -z before -c in one call. Converting to full.png
+    # first keeps bad-icon errors in icon_png naming jpg.
     with tempfile.TemporaryDirectory(dir=out.parent) as t:
         s = Path(t) / 'AppIcon.iconset'; s.mkdir()
+        full = Path(t) / 'full.png'; icon_png(jpg, full)
+        dims = [int(v) for v in re.findall(r'pixel(?:Width|Height): (\d+)', run(['sips', '-g', 'pixelWidth', '-g', 'pixelHeight', full]))]
+        if len(dims) == 2 and dims[0] != dims[1] and min(dims) > 0:
+            side = min(dims)
+            src = Path(t) / 'square.png'
+            icon_png(jpg, src, '-c', side, side, src=full)
+        else:
+            src = full
         for n in ICON_SIZES:
             for k, suffix in ((1, ''), (2, '@2x')):
-                icon_png(jpg, n * k, s / f'icon_{n}x{n}{suffix}.png')
+                icon_png(jpg, s / f'icon_{n}x{n}{suffix}.png', '-z', n * k, n * k, src=src)
         run(['iconutil', '-c', 'icns', s, '-o', out])
 
 
@@ -347,11 +359,27 @@ def selected_inputs(a):
         p = getattr(a, name)
         if p and not (rfs.Path(p).is_dir() if name == 'romfs' else shader_lib.exists(p) if name == 'msl' else Path(p).is_dir()): raise SystemExit(f'no {name} directory at {p}')
     if a.marker and not (rfs.Path(a.romfs) / a.marker).exists(): raise SystemExit(f'no RomFS at {a.romfs} (missing {a.marker})')
-    mods = sorted({p for pat in MODULE_FILES for p in Path(a.patched).glob(pat) if not detritus(p.name)})
-    if not any(p.name.endswith('.patched.bin') for p in mods): raise SystemExit(f'no rewritten module in {a.patched}')
-    for p in mods:
-        if p.name.endswith('.patched.bin') and not p.with_name(p.name.removesuffix('.patched.bin') + '.fixups.tsv').is_file():
+    patched = Path(a.patched)
+    mods = sorted({p for pat in MODULE_FILES for p in patched.glob(pat) if not detritus(p.name)})
+    arm64 = [p for p in mods if p.name.endswith('.patched.bin')]
+    arm32 = sorted({
+        p.name.removesuffix('.tr.bin') if p.name.endswith('.tr.bin') else
+        p.name.removesuffix('.tr.idx') if p.name.endswith('.tr.idx') else
+        p.name.removesuffix('.bin')
+        for p in mods if p.name.endswith(('.tr.bin', '.tr.idx')) or (p.name.endswith('.bin') and not p.name.endswith('.patched.bin'))
+    } | {
+        p.name.removesuffix('.fixups.tsv')
+        for p in mods if p.name.endswith('.fixups.tsv') and p.is_file() and re.search(rb'^# ARCH\s+(?:0x)?32\b', p.read_bytes(), re.M)
+    })
+    if not arm64 and not arm32: raise SystemExit(f'no rewritten module in {a.patched}')
+    if arm64 and arm32: raise SystemExit(f'mixed ARM64 and ARM32 modules in {a.patched}')
+    for p in arm64:
+        if not p.with_name(p.name.removesuffix('.patched.bin') + '.fixups.tsv').is_file():
             raise SystemExit(f'no rewriter fixups for {p}')
+    for stem in arm32:
+        missing = [f'{stem}.{ext}' for ext in ARM32_MODULE_EXTS if not (patched / f'{stem}.{ext}').is_file()]
+        if missing:
+            raise SystemExit(f'incomplete translated module {stem} in {a.patched} (missing {", ".join(missing)})')
     msls = msl_inputs(a.msl) if a.msl else []
     if a.msl and not msls: raise SystemExit(f'no shader libraries at {a.msl}')
     pso = sorted({p for pat in PSO_FILES for p in Path(a.pso).glob(pat) if not detritus(p.name)}) if a.pso else []
