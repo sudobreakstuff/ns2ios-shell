@@ -8,7 +8,9 @@ A rule covers one function ({name, size, fingerprints, cuts}) or several that mu
 together ({name, functions: [{size, fingerprints, cuts}, ...]}): a multi-function rule
 applies only when every one of its functions matches, never in part.
 A cut rule can also anchor on the unique caller of a named import ({name, calls, find[, alias_only]}),
-where find(fn) verifies the build's code and returns function-relative cuts or raises MatchError.
+where find(fn) verifies the build's code and returns function-relative cuts or raises MatchError,
+or on an image-wide locator ({name, locate[, alias_only]}), where locate(module) verifies the build's
+code and data and returns (start, cuts) for a verified unwind function or raises MatchError.
 A rule can identify a short callee through a direct call in a uniquely matched
 caller ({called_by: {size, fingerprints, call}}), checking the callee's own
 fingerprint and original bytes at the resolved target.
@@ -36,6 +38,22 @@ TRAP_WORD, BRK = 0xe7ffdefe, 0xd4200000  # the word some compilers leave after a
 
 def _signed(n, bits):
     return n - (1 << bits) if n & (1 << (bits - 1)) else n
+
+
+def adrp_add_target(img, at):
+    """Decode `adrp xR, page; add xR, xR, #imm` at module offset `at`, or return None."""
+    w0, w1 = struct.unpack_from('<II', img, at)
+    if (w0 & 0x9f000000) != 0x90000000 or (w1 & 0xff800000) != 0x91000000:
+        return None
+    rd = w0 & 0x1f
+    if (w1 & 0x1f) != rd or ((w1 >> 5) & 0x1f) != rd:
+        return None
+    imm = ((w0 >> 5) & 0x7ffff) << 2 | ((w0 >> 29) & 3)
+    page = (at & ~0xfff) + (_signed(imm, 21) << 12)
+    off = (w1 >> 10) & 0xfff
+    if (w1 >> 22) & 1:
+        off <<= 12
+    return page + off
 
 
 def _relative(w):
@@ -68,6 +86,16 @@ class Image:
                 raise MatchError(f'conflicting function boundaries at {start:#x}')
             self.functions[start] = end
         self.imports = None
+        self._text = None
+
+    @property
+    def text(self):
+        """Lazily cached read-only uint32 view of the module's executable text words."""
+        view = getattr(self, '_text', None)
+        if view is None:
+            view = memoryview(bytes(self.image[:min(self.text_end, len(self.image)) // 4 * 4])).cast('I')
+            self._text = view
+        return view
 
     def _body(self, start):
         if start in self.bodies: return self.bodies[start]
@@ -146,7 +174,7 @@ class Image:
     def callers(self, name):
         """{function start: [offsets in it of each bl to the imported symbol name]}: the complete unwind functions that call it directly"""
         out, plt = {}, {}
-        words = memoryview(bytes(self.image[:min(self.text_end, len(self.image)) // 4 * 4])).cast('I')
+        words = self.text
         for start, end in self.functions.items():
             for i in range(start // 4, end // 4):
                 w = words[i]
@@ -225,14 +253,44 @@ class Image:
             raise MatchError(f'callee at {start:#x} does not match')
         return start
 
+    def _apply_cuts(self, start, raw_cuts, *, fps_60=False):
+        targets = Function(self, start, []).branch_targets() if fps_60 and any(len(bytes.fromhex(old)) > 4 for _, old, _, _ in raw_cuts) else set()
+        cuts = []
+        for delta, old, new, reason in raw_cuts:
+            off = start + delta
+            ob = bytes.fromhex(old)
+            if targets & set(range(off + 4, off + len(ob), 4)):
+                raise MatchError(f'branch targets interior of fps_60 cut at {off:#x}')
+            if self.image[off:off + len(ob)] != ob: raise MatchError(f'original bytes differ at {off:#x}')
+            cuts.append((off, old, new, reason + ' [function match]'))
+        return cuts
+
     def match(self, rule, *, fps_60=False):
-        validate(rule)
         fps_60 = fps_60 or bool(rule.get('fps_60'))
-        if 'calls' in rule:
-            callers = self.callers(rule['calls'])
-            if len(callers) != 1:
-                raise MatchError(f'{len(callers)} functions call {rule["calls"]} (need exactly one)')
-            (start, calls), = callers.items()
+        validate(rule, position_independent=fps_60)
+        if 'locate' in rule:
+            res = rule['locate'](self)
+            if isinstance(res, tuple) and len(res) == 2:
+                entries = [res]
+            elif isinstance(res, list) and res and all(isinstance(e, tuple) and len(e) == 2 for e in res):
+                entries = res
+            else:
+                raise MatchError('image-anchored cut rule must return (start, cuts) or [(start, cuts), ...]')
+            cuts, starts = [], set()
+            for start, raw_cuts in entries:
+                if not isinstance(start, int) or start not in self.functions:
+                    raise MatchError(f'located start {start!r} is not a verified unwind function')
+                if start in starts:
+                    raise MatchError(f'located function {start:#x} matched more than once')
+                starts.add(start)
+                try:
+                    _validate_cuts(raw_cuts, self.functions[start] - start, position_independent=fps_60)
+                except ValueError as e:
+                    raise MatchError(str(e)) from e
+                cuts.extend(self._apply_cuts(start, raw_cuts, fps_60=fps_60))
+            return cuts
+        elif 'calls' in rule:
+            start, calls = _locate_callers(self, rule['calls'])
             fn = Function(self, start, calls)
             raw_cuts = rule['find'](fn)
             try:
@@ -244,16 +302,7 @@ class Image:
             if 'check' in rule:
                 rule['check'](self, start)
             raw_cuts = rule['cuts']
-        targets = Function(self, start, []).branch_targets() if fps_60 and any(len(bytes.fromhex(old)) > 4 for _, old, _, _ in raw_cuts) else set()
-        cuts = []
-        for delta, old, new, reason in raw_cuts:
-            off = start + delta
-            ob = bytes.fromhex(old)
-            if targets & set(range(off + 4, off + len(ob), 4)):
-                raise MatchError(f'branch targets interior of fps_60 cut at {off:#x}')
-            if self.image[off:off + len(ob)] != ob: raise MatchError(f'original bytes differ at {off:#x}')
-            cuts.append((off, old, new, reason + ' [function match]'))
-        return cuts
+        return self._apply_cuts(start, raw_cuts, fps_60=fps_60)
 
     def match_patch(self, rule):
         """The cuts of a rule of one or several functions: every function must match exactly once, at distinct places, or there are none.
@@ -271,6 +320,38 @@ class Image:
             starts.add(start); cuts += got
         if misses: raise MatchError('; '.join(misses) + (f'; the other {n - len(misses)} matched' if len(misses) < n else ''))
         return cuts
+
+
+def _call_symbols(calls):
+    if isinstance(calls, str):
+        return (calls,) if calls else None
+    if not isinstance(calls, (list, tuple)) or not calls:
+        return None
+    syms = tuple(s for s in calls if isinstance(s, str) and s)
+    if len(syms) != len(calls) or len(set(syms)) != len(syms):
+        return None
+    return syms
+
+
+def _calls_label(calls):
+    syms = _call_symbols(calls)
+    if syms is None:
+        raise ValueError('invalid calls anchor')
+    return syms[0] if len(syms) == 1 else ' and '.join(syms)
+
+
+def _locate_callers(module, calls):
+    syms = _call_symbols(calls)
+    if syms is None:
+        raise ValueError('invalid calls anchor')
+    found = module.callers(syms[0])
+    for sym in syms[1:]:
+        other = module.callers(sym)
+        found = {s: cs for s, cs in found.items() if s in other}
+    if len(found) != 1:
+        raise MatchError(f'{len(found)} functions call {_calls_label(calls)} (need exactly one)')
+    (start, offsets), = found.items()
+    return start, offsets
 
 
 def validate_function(rule):
@@ -320,7 +401,7 @@ def validate_stub(rule):
         required = {'name', 'find', 'stub', 'reviewed'}
         if 'calls' in rule:
             required.add('calls')
-            if not isinstance(rule['calls'], str) or not rule['calls']:
+            if _call_symbols(rule['calls']) is None:
                 raise ValueError('an anchored frame-step rule names the imported symbol it calls')
         else:
             required.update(('size', 'fingerprints'))
@@ -374,9 +455,7 @@ def _locate_stub_rule(module, rule):
             return start, {label: others[label] for label in want}, got
         return start, {}, got
     if 'calls' in rule:
-        callers = module.callers(rule['calls'])
-        if len(callers) != 1: raise MatchError(f'{len(callers)} functions call {rule["calls"]} (need exactly one)')
-        (start, calls), = callers.items()
+        start, calls = _locate_callers(module, rule['calls'])
     else:
         start, calls = module.locate_rule(rule), []
     if 'find' not in rule:
@@ -397,6 +476,10 @@ def _locate_stub_rule(module, rule):
     return start, {label: others[label] for label in want}, got
 
 
+def _as_image(image, text_end):
+    return image if isinstance(image, Image) else Image(image, text_end)
+
+
 def locate_stub(image, text_end, rules, report=print):
     """(rule, function start, others, found) of the one frame-step rule that matches, or None with a red line. Rules are one patch's reviewed implementations (one name): exactly one
     must match. others maps each of the rule's other functions to its start, or to None with a red line when not exactly one matches: the stub leaves that part out, the rest still
@@ -406,7 +489,7 @@ def locate_stub(image, text_end, rules, report=print):
     names = {rule['name'] for rule in rules}
     if len(names) != 1: raise ValueError(f'a module has one frame step: rules named {sorted(names)}')
     name, = names
-    try: module = Image(image, text_end)
+    try: module = _as_image(image, text_end)
     except MatchError as e:
         report(f'[RED] frame step {name!r} skipped: {e}'); return None
     found, misses = [], []
@@ -418,7 +501,7 @@ def locate_stub(image, text_end, rules, report=print):
         report(f'[RED] frame step {name!r} skipped: ' + (f'{len(found)} implementations match (need exactly one)' if found else '; '.join(misses)))
         return None
     (i, rule, start, others, got), = found
-    how = f' (the one that calls {rule["calls"]})' if 'calls' in rule else f' ({rule["anchor"]})' if 'anchor' in rule else ''
+    how = f' (the one that calls {_calls_label(rule["calls"])})' if 'calls' in rule else f' ({rule["anchor"]})' if 'anchor' in rule else ''
     report(f'frame step {name!r}: matched the function at {start:#x}{how}'
            + (f' (implementation {i} of {len(rules)})' if len(rules) > 1 else ''))
     if others is not None:
@@ -442,7 +525,7 @@ def locate_stubs(image, text_end, rules, report=print, red=True):
     for rule in rules:
         validate_stub(rule)
         groups.setdefault(rule['name'], []).append(rule)
-    try: module = Image(image, text_end)
+    try: module = _as_image(image, text_end)
     except MatchError as e:
         for name in groups: report(f'{"[RED] " if red else ""}stub {name!r} skipped: {e}')
         return []
@@ -457,7 +540,7 @@ def locate_stubs(image, text_end, rules, report=print, red=True):
             report(f'{"[RED] " if red else ""}stub {name!r} skipped: ' + (f'{len(found)} implementations match (need exactly one)' if found else '; '.join(misses)))
             continue
         (i, rule, start, others, got), = found
-        how = f' (the one that calls {rule["calls"]})' if 'calls' in rule else f' ({rule["anchor"]})' if 'anchor' in rule else ''
+        how = f' (the one that calls {_calls_label(rule["calls"])})' if 'calls' in rule else f' ({rule["anchor"]})' if 'anchor' in rule else ''
         report(f'stub {name!r}: matched the function at {start:#x}{how}'
                + (f' (implementation {i} of {len(alternatives)})' if len(alternatives) > 1 else ''))
         if others is not None:
@@ -480,7 +563,18 @@ class Function:
     def __init__(self, module, start, calls):
         self.module, self.start, self.end, self.calls = module, start, module.functions[start], calls
         self.words = list(struct.unpack_from('<' + 'I' * ((self.end - start) // 4), module.image, start))
-        self.text = memoryview(bytes(module.image[:module.text_end // 4 * 4])).cast('I')
+
+    @property
+    def text(self):
+        """Read-only uint32 view of the module's text words, shared via Image when available."""
+        view = getattr(self.module, 'text', None)
+        if view is not None:
+            return view
+        view = getattr(self, '_text', None)
+        if view is None:
+            view = memoryview(bytes(self.module.image[:min(self.module.text_end, len(self.module.image)) // 4 * 4])).cast('I')
+            self._text = view
+        return view
 
     def _decoded(self):
         code = struct.pack('<' + 'I' * len(self.words), *(BRK if w == TRAP_WORD else w for w in self.words))
@@ -519,7 +613,9 @@ def _validate_cuts(cuts, size, *, position_independent=False):
         if not isinstance(delta, int) or not isinstance(old, str) or not isinstance(new, str) or not isinstance(reason, str):
             raise ValueError('invalid function-relative cut')
         ob, nb = bytes.fromhex(old), bytes.fromhex(new)
-        if (not reason or len(ob) != len(nb) or not ob or len(ob) % 4 or delta % 4
+        # Runtime-selectable cuts run both sequences in a trampoline. Only in-place cuts need equal lengths.
+        if (not reason or not ob or not nb or len(ob) % 4 or len(nb) % 4 or delta % 4
+                or (not position_independent and len(ob) != len(nb))
                 or not 0 <= delta <= size - len(ob)): raise ValueError('invalid function-relative cut')
         span = set(range(delta, delta + len(ob)))
         if used & span: raise ValueError('overlapping cuts')
@@ -551,9 +647,18 @@ def validate(rule, *, position_independent=False):
             raise ValueError('a patch of several functions needs only name, functions and optional alias_only or fps_60')
         if not isinstance(rule['functions'], (list, tuple)) or len(rule['functions']) < 2: raise ValueError('a patch of several functions needs at least two')
         for fn in rule['functions']:
-            if {'name', 'functions', 'alias_only', 'fps_60', 'calls', 'find'} & set(fn):
+            if {'name', 'functions', 'alias_only', 'fps_60', 'calls', 'find', 'locate'} & set(fn):
                 raise ValueError('a function of a patch has size, fingerprints, cuts and optional called_by and check')
             validate(dict(fn, name=rule['name']), position_independent=position_independent)
+        return
+    if 'locate' in rule:
+        required = {'name', 'locate'}
+        if not required <= set(rule) <= required | {'alias_only', 'fps_60'}:
+            raise ValueError('an image-anchored function patch needs name and locate (and optional alias_only or fps_60)')
+        if not isinstance(rule['name'], str) or not rule['name']:
+            raise ValueError('invalid function size/name')
+        if not callable(rule['locate']):
+            raise ValueError('an image-anchored function patch locate must be callable')
         return
     if 'calls' in rule or 'find' in rule:
         required = {'name', 'calls', 'find'}
@@ -561,7 +666,7 @@ def validate(rule, *, position_independent=False):
             raise ValueError('an anchored function patch needs name, calls and find (and optional alias_only or fps_60)')
         if not isinstance(rule['name'], str) or not rule['name']:
             raise ValueError('invalid function size/name')
-        if not isinstance(rule['calls'], str) or not rule['calls']:
+        if _call_symbols(rule['calls']) is None:
             raise ValueError('an anchored function patch names the imported symbol it calls')
         if not callable(rule['find']):
             raise ValueError('an anchored function patch find must be callable')
@@ -587,7 +692,7 @@ def resolve(image, text_end, rules, report=print, outcomes=None, red=True, alias
     def missed(name, why):
         report(f'{"[RED] " if red else ""}function patch {name!r} skipped: {why}')
         if outcomes is not None: outcomes.append((name, None, why))
-    try: module = Image(image, text_end)
+    try: module = _as_image(image, text_end)
     except MatchError as e:
         for name in groups: missed(name, str(e))
         return []

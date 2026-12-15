@@ -933,10 +933,11 @@ class Patches(unittest.TestCase):
         import subprocess
         from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
 
-        # Multi-word cut (movz+movk) and single-word cut (orr->movz), mirroring sword_shield_scheduler.
+        # An equal-length multi-word cut and a one-word cut with a longer replacement.
         old_pair = (0x52940ac9, 0x72a03f89)  # mov w9, #0xa056; movk w9, #0x1fc, lsl #16 (33,333,334)
         new_pair = (0x528a0569, 0x72a01fc9)  # mov w9, #0x502b; movk w9, #0xfe, lsl #16  (16,666,667)
-        old_sel, new_sel = 0x320003e2, 0x52800002  # orr w2, wzr, #1 -> mov w2, #0
+        old_sel = 0x320003e2  # orr w2, wzr, #1
+        new_sel = (0x52800002, NOP)  # mov w2, #0; nop
         img = image({
             0x100: [NOP, old_pair[0], old_pair[1], RET],
             0x200: [old_sel, RET],
@@ -948,7 +949,7 @@ class Patches(unittest.TestCase):
         old_pair_hex = struct.pack('<2I', *old_pair).hex()
         new_pair_hex = struct.pack('<2I', *new_pair).hex()
         old_sel_hex = struct.pack('<I', old_sel).hex()
-        new_sel_hex = struct.pack('<I', new_sel).hex()
+        new_sel_hex = struct.pack('<2I', *new_sel).hex()
 
         # Validation: rejects non-bool, alias_only+fps_60, PC-relative original or replacement, and interior branch target.
         for bad in (
@@ -956,6 +957,9 @@ class Patches(unittest.TestCase):
             {'name': 'f', 'size': 8, 'fingerprints': [fp2], 'fps_60': True, 'alias_only': True, 'cuts': [(0, old_sel_hex, new_sel_hex, 'r')]},
             {'name': 'f', 'size': 8, 'fingerprints': [fp2], 'fps_60': True, 'cuts': [(0, '01000014', new_sel_hex, 'r')]},  # b +4 in original
             {'name': 'f', 'size': 8, 'fingerprints': [fp2], 'fps_60': True, 'cuts': [(0, old_sel_hex, '01000014', 'r')]},  # b +4 in replacement
+            {'name': 'f', 'size': 8, 'fingerprints': [fp2], 'fps_60': True, 'cuts': [(0, old_sel_hex, '', 'r')]},
+            {'name': 'f', 'size': 8, 'fingerprints': [fp2], 'fps_60': True, 'cuts': [(0, old_sel_hex, '02', 'r')]},
+            {'name': 'f', 'size': 8, 'fingerprints': [fp2], 'cuts': [(0, old_sel_hex, new_sel_hex, 'r')]},
         ):
             with self.assertRaises(ValueError):
                 validate(bad)
@@ -1009,7 +1013,7 @@ class Patches(unittest.TestCase):
             # Check both sites branch to patch-area trampolines (with NOP in the second word of the 8-byte cut).
             for site, nwords, new_ws, orig_ws in (
                 (0x104, 2, new_pair, old_pair),
-                (0x200, 1, (new_sel,), (old_sel,)),
+                (0x200, 1, new_sel, (old_sel,)),
             ):
                 site_ins = list(md.disasm(patched[site:site + 4 * nwords], site))
                 self.assertEqual(site_ins[0].mnemonic, 'b')
@@ -1033,6 +1037,121 @@ class Patches(unittest.TestCase):
             changed_txt = (out / 'main.changed.tsv').read_text()
             self.assertIn('0x104\t0x8\n', changed_txt)
             self.assertIn('0x200\t0x4\n', changed_txt)
+
+    def test_multi_import_calls_anchor(self):
+        # A tuple of imported symbols intersects their callers and passes the first symbol's call offsets to find().
+        def build(funcs):
+            out = image(funcs)
+            struct.pack_into('<i', out, 0x24, 0x2100 - 0x20)
+            for i, (tag, value) in enumerate(((20, 7), (23, 0x2200), (2, 48), (6, 0x2300), (5, 0x2400), (0, 0))):
+                struct.pack_into('<qQ', out, 0x2100 + i * 16, tag, value)
+            names = [b'_ZN1a1fEv', b'_ZN1a1gEv']
+            strtab = bytearray(b'\0')
+            for idx, (sym, plt, slot) in enumerate(zip(names, (0x1800, 0x1820), (0x2500, 0x2508)), 1):
+                name_off = len(strtab)
+                strtab += sym + b'\0'
+                struct.pack_into('<QQq', out, 0x2200 + (idx - 1) * 24, slot, (idx << 32) | 1026, 0)
+                struct.pack_into('<I', out, 0x2300 + idx * 24, name_off)
+                lo = slot & 0xfff
+                struct.pack_into('<4I', out, plt, ADRP(16, plt, slot), 0xf9400211 | (lo // 8) << 10, ADDI(16, 16, lo), 0xd61f0220)
+            out[0x2400:0x2400 + len(strtab)] = strtab
+            return out
+
+        bl = lambda pc, target: B(pc, target) | 0x80000000
+        # 0x100 calls only f, 0x200 calls both f and g, 0x300 calls only g.
+        img = build({
+            0x100: [bl(0x100, 0x1800), RET],
+            0x200: [MOV, bl(0x204, 0x1800), bl(0x208, 0x1820), RET],
+            0x300: [bl(0x300, 0x1820), RET],
+        })
+        seen_calls = []
+        rule = {
+            'name': 'both imports',
+            'fps_60': True,
+            'calls': ('_ZN1a1fEv', '_ZN1a1gEv'),
+            'find': lambda fn: (seen_calls.append(list(fn.calls)), [(0, 'e00317aa', 'e0031faa', 'clear')])[1],
+        }
+        fps_offs = set()
+        got = resolve(img, 0x2000, [rule], lambda _: None, fps_60=fps_offs)
+        self.assertEqual([c[0] for c in got], [0x200])
+        self.assertEqual(fps_offs, {0x200})
+        self.assertEqual(seen_calls, [[4]])
+
+        # Ambiguous intersection (two functions call both) fails closed.
+        amb = build({
+            0x100: [MOV, bl(0x104, 0x1800), bl(0x108, 0x1820), RET],
+            0x200: [MOV, bl(0x204, 0x1800), bl(0x208, 0x1820), RET],
+        })
+        with self.assertRaisesRegex(MatchError, '2 functions call _ZN1a1fEv and _ZN1a1gEv'):
+            Image(amb, 0x2000).match_patch(rule)
+
+        # Invalid multi-import declarations are rejected by validate().
+        for bad_calls in ((), ('',), ('_ZN1a1fEv', '_ZN1a1fEv'), (123,)):
+            with self.assertRaises(ValueError):
+                validate(dict(rule, calls=bad_calls))
+
+    def test_image_anchored_cut_locate(self):
+        img = image({0x200: [MOV, RET], 0x300: [MOV, RET]})
+        rule = {'name': 'located cut', 'locate': lambda m: (0x200, [(0, 'e00317aa', 'e0031faa', 'clear')])}
+        got = resolve(img, 0x2000, [rule], lambda _: None)
+        self.assertEqual([c[:3] for c in got], [(0x200, 'e00317aa', 'e0031faa')])
+
+        # Multi-function list return applies all verified functions atomically.
+        multi = {'name': 'located pair', 'locate': lambda m: [
+            (0x200, [(0, 'e00317aa', 'e0031faa', 'clear 1')]),
+            (0x300, [(0, 'e00317aa', 'e0031faa', 'clear 2')]),
+        ]}
+        got_multi = resolve(img, 0x2000, [multi], lambda _: None)
+        self.assertEqual([c[:3] for c in got_multi], [(0x200, 'e00317aa', 'e0031faa'), (0x300, 'e00317aa', 'e0031faa')])
+
+        # Must return verified distinct unwind functions and valid cuts.
+        for bad_fn, pat in (
+            (lambda m: 0x200, 'must return'),
+            (lambda m: [], 'must return'),
+            (lambda m: (0x204, [(0, 'c0035fd6', '1f2003d5', 'bad')]), 'not a verified unwind function'),
+            (lambda m: (0x200, []), 'no cuts'),
+            (lambda m: [(0x200, [(0, 'e00317aa', 'e0031faa', 'a')]), (0x200, [(0, 'e00317aa', 'e0031faa', 'b')])], 'more than once'),
+            (lambda m: [(0x200, [(0, 'e00317aa', 'e0031faa', 'a')]), (0x304, [(0, 'c0035fd6', '1f2003d5', 'b')])], 'not a verified unwind function'),
+            (lambda m: [(0x200, [(0, 'e00317aa', 'e0031faa', 'a')]), (0x300, [(0, '1f2003d5', 'e0031faa', 'b')])], 'original bytes differ'),
+        ):
+            with self.assertRaisesRegex(MatchError, pat):
+                Image(img, 0x2000).match_patch({'name': 'bad', 'locate': bad_fn})
+
+        # Malformed declarations are rejected by validate().
+        for bad_rule in (
+            {'name': '', 'locate': lambda m: (0x200, [])},
+            {'name': 'bad', 'locate': None},
+            {'name': 'bad', 'locate': lambda m: (0x200, []), 'cuts': []},
+        ):
+            with self.assertRaises(ValueError):
+                validate(bad_rule)
+
+    def test_image_shares_lazy_text_view(self):
+        from nso_match import Function, locate_stub, locate_stubs
+        img = image({0x200: [MOV, RET], 0x300: [MOV, RET]})
+        mod = Image(img, 0x2000)
+        self.assertIsNone(mod._text)
+        fn1 = Function(mod, 0x200, [])
+        fn2 = Function(mod, 0x300, [])
+        # Constructing Function does not force a full .text copy until accessed.
+        self.assertIsNone(mod._text)
+        self.assertIs(fn1.text, mod.text)
+        self.assertIs(fn2.text, mod.text)
+        self.assertIs(fn1.text.obj, fn2.text.obj)
+        # Reusing an Image across resolve / locate_stub / locate_stubs shares mod._text.
+        got = resolve(mod, 0x2000, [{'name': 'located cut', 'locate': lambda m: (0x200, [(0, 'e00317aa', 'e0031faa', 'clear')])}], lambda _: None)
+        self.assertEqual([c[:3] for c in got], [(0x200, 'e00317aa', 'e0031faa')])
+        fs = locate_stub(mod, 0x2000, [{'name': 'step', 'locate': lambda m: (0x200, 'ok'), 'stub': lambda ctx: None, 'reviewed': ['ok']}], lambda _: None)
+        assert fs is not None
+        self.assertEqual(fs[1:], (0x200, {}, 'ok'))
+        st = locate_stubs(mod, 0x2000, [{'name': 'stub', 'locate': lambda m: (0x300, 'ok'), 'stub': lambda ctx: None, 'reviewed': ['ok']}], lambda _: None)
+        self.assertEqual(st[0][1:], (0x300, {}, 'ok'))
+        # Test helpers built via Image.__new__(Image) or duck-typed mocks lazily expose .text.
+        bare = Image.__new__(Image)
+        bare.image, bare.text_end, bare.functions = img, 0x2000, {0x200: 0x208}
+        self.assertEqual(Function(bare, 0x200, []).text[0x200 // 4], MOV)
+        mock = SimpleNamespace(image=img, text_end=0x2000, functions={0x200: 0x208})
+        self.assertEqual(Function(mock, 0x200, []).text[0x200 // 4], MOV)
 
 
 if __name__ == '__main__': unittest.main()
