@@ -521,10 +521,10 @@ jobs:
           cd "$TREE"
           echo "tree: $PWD"
           ls -l dm/ios/tools/shell_build.sh dm/games/0000000000000000/game.tsv
+          sudo xcode-select -s /Applications/Xcode_26.3.app
           SDK=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iOS SDK $SDK"
           test "${SDK%%.*}" -ge 26 || { echo "::error::iOS 26 SDK required, runner has $SDK"; exit 1; }
-          sudo xcode-select -s /Applications/Xcode_26.3.app
           bash dm/ios/tools/shell_build.sh 2>&1 | tee "$RUNNER_TEMP/shell.out"
           mkdir -p "$GITHUB_WORKSPACE/dist"
           cp "$DM_ROOT/build/shell/nxnative-shell-build-input.zip" "$GITHUB_WORKSPACE/dist/${V}.zip"   # V already begins with shell-
