@@ -554,26 +554,35 @@ private struct LibraryView: View {
     /// 所以手指慢慢拉它慢慢移、松手才由 step() 决定去下一个还是弹回来。
     /// 切走的边滑边缩到 58、切来的边长到 92；|offset| 再往外淡出到 0。
     /// 尺寸依据：framework/icon.png 只有 180×180，92pt@3x=276px 已放大 1.5 倍，再大只是糊。
+    private func stripCell(_ game: LibraryGame, index i: Int, focus: CGFloat, mid: CGFloat, gap: CGFloat, height: CGFloat) -> some View {
+        let offset: CGFloat = CGFloat(i) - focus
+        let near: CGFloat = min(1, abs(offset))       // 0 = 中间，1 = 边上（更远也是 1）
+        let side: CGFloat = 92 - near * 34
+        let focused: Bool = abs(offset) < 0.5
+        let cellX: CGFloat = mid + offset * gap
+        let cellY: CGFloat = height / 2
+        let cellOpacity: Double = 1 - max(0, abs(offset) - 1) * 1.6
+        let z: Double = Double(1 - near)
+        return CoverCell(game: game, side: side, focused: focused)
+            .zIndex(z)
+            .position(x: cellX, y: cellY)
+            .opacity(cellOpacity)
+            // 点旁边的图标 = 切到它，跟滑动同一个结果（坤哥 2026-11-11）
+            .onTapGesture { if abs(offset) > 0.5 { withAnimation(morph) { selected = game.tid } } }
+            // 长按 = 给这个游戏换背景（相册里挑）；单击不再弹相册，免得误触
+            .onLongPressGesture(minimumDuration: 0.4) { artTapped(game) }
+            .disabled(model.starting != nil && model.starting != game.tid)
+    }
+
     private var strip: some View {
         GeometryReader { geo in
-            let mid = geo.size.width / 2
+            let mid: CGFloat = geo.size.width / 2
             let edgeInset: CGFloat = 62                  // 左右两个图标中心离屏幕边的距离
-            let gap = max(1, mid - edgeInset)            // 一格的距离
-            let focus = CGFloat(selectedIndex) - dragProgress
+            let gap: CGFloat = max(1, mid - edgeInset)   // 一格的距离
+            let focus: CGFloat = CGFloat(selectedIndex) - dragProgress
             ZStack {
                 ForEach(Array(model.games.indices), id: \.self) { i in
-                    let game = model.games[i]
-                    let offset = CGFloat(i) - focus
-                    let near = min(1, abs(offset))       // 0 = 中间，1 = 边上（更远也是 1）
-                    CoverCell(game: game, side: 92 - near * 34, focused: abs(offset) < 0.5)
-                        .zIndex(Double(1 - near))
-                        .position(x: mid + offset * gap, y: geo.size.height / 2)
-                        .opacity(1 - max(0, abs(offset) - 1) * 1.6)
-                        // 点旁边的图标 = 切到它，跟滑动同一个结果（坤哥 2026-11-11）
-                        .onTapGesture { if abs(offset) > 0.5 { withAnimation(morph) { selected = game.tid } } }
-                        // 长按 = 给这个游戏换背景（相册里挑）；单击不再弹相册，免得误触
-                        .onLongPressGesture(minimumDuration: 0.4) { artTapped(game) }
-                        .disabled(model.starting != nil && model.starting != game.tid)
+                    stripCell(model.games[i], index: i, focus: focus, mid: mid, gap: gap, height: geo.size.height)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)

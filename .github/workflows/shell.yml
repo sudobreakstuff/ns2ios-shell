@@ -473,7 +473,13 @@ jobs:
         run: |
           set -euo pipefail
           # xcodegen builds the project; fontTools is what make_ext_font.py draws the button-icon font with
-          brew install xcodegen
+          # Prebuilt XcodeGen release: Homebrew no longer bottles Intel macOS, so `brew install xcodegen` built it from source (~8 min).
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+            unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+            sudo PREFIX=/usr/local bash "$RUNNER_TEMP/xcodegen/install.sh"
+          fi
+          xcodegen --version
           python3 -m pip install --quiet --break-system-packages fonttools \
             || python3 -m pip install --quiet fonttools
           python3 -c "import fontTools; print('fontTools', fontTools.version)"
