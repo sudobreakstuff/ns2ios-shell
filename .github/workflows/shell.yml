@@ -23,11 +23,11 @@ on:
       publish:
         description: 'Publish a release (leave off to only build the artifacts)'
         type: boolean
+        default: false
       runner:
         description: 'Runner label override (e.g. macos-26, macos-15, xcode-27)'
         type: string
         default: ''
-        default: false
   push:
     branches: [main]
     paths:
