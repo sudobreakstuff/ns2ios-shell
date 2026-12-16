@@ -8,7 +8,7 @@ diff --git a/dm/gfx/nvn/hle_nvn.c b/dm/gfx/nvn/hle_nvn.c
 +// The game-free shell is compiled against the placeholder profile, so these two profile keys are the constant 0 in it (dm/games/game.py:
 +// int(v == "on")). The packer writes DM_TEX_FLUSH_UPLOAD / DM_TEX_DIRTY_UPLOAD for a game whose profile sets them, in the form this
 +// host parses (atoi != 0, so the profile's "on" arrives as 1). Read once and kept, as cs_on below does for its own switch.
-+static int tex_dirty_upload(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_TEX_DIRTY_UPLOAD"); v = e ? atoi(e) != 0 : tex_dirty_upload(); } return v; }
++static int tex_dirty_upload(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_TEX_DIRTY_UPLOAD"); v = e ? atoi(e) != 0 : DM_GAME_TEX_DIRTY_UPLOAD; } return v; }
 +// Profile key shader_key_skip, "<offset>+<length>": overridable at run time for the same reason as the three above -- the shell compiles the
 +// placeholder profile's 0+0, so a packed game that sets it would hash its control sections unmasked and ask for shaders its map does not have
 +static void shader_key_skip(uint32_t *off, uint32_t *len) {
