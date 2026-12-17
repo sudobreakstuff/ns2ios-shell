@@ -26,6 +26,16 @@
 #ifdef DM_SHELL
 #import <Metal/Metal.h>
 #import <UIKit/UIKit.h>
+// The device-side compile options the host uses when it loads a source-form shader library (nvn_mtl.m
+// src_compile_options): preserveInvariance for the Cap Kingdom ground depth pre-pass, relaxed math for
+// Maxwell NaN semantics. The first-launch page must compile with the SAME options, or its cache entries
+// do not match the ones the host asks for and every new shader library compiles again during play.
+static MTLCompileOptions *dm_src_compile_options(void) {
+    MTLCompileOptions *o = [MTLCompileOptions new];
+    o.preserveInvariance = YES;
+    if (@available(iOS 18.0, *)) o.mathMode = MTLMathModeRelaxed;
+    return o;
+}
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -235,7 +245,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
             dispatch_group_async(g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
                 if (atomic_load(&stop)) { dispatch_semaphore_signal(sem); return; }
                 NSString *txt = text_of(s); NSError *e = nil;
-                id<MTLLibrary> l = txt ? [dev newLibraryWithSource:txt options:nil error:&e] : nil;   // 与游戏里建库用的是同一个调用、同样的参数：缓存才对得上 | the same call the game makes: only then does the cache match
+                id<MTLLibrary> l = txt ? [dev newLibraryWithSource:txt options:dm_src_compile_options() error:&e] : nil;   // 与游戏里建库用的是同一个调用、同样的参数：缓存才对得上 | the same call and options the host makes: only then does the cache match
                 if (!l && atomic_fetch_add(&bad, 1) < 5) pl([NSString stringWithFormat:@"【红】着色器准备：%@ 编不过：%@", s.name, e.localizedDescription ?: @"读不了"]);
                 // 这个着色器以前被拒过管线：把它「输出声明成整数」的版本也编一遍（同一个调用、同样的文本，游戏里建库时缓存直接命中，不再卡）
                 // This shader had a pipeline refused before, so the version with those outputs declared integer is compiled here too:
@@ -246,7 +256,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
                     char *w = dm_shader_learn_rewrite(cs, strlen(cs), lm, &on);
                     NSString *t2 = w ? [[NSString alloc] initWithBytes:w length:on encoding:NSUTF8StringEncoding] : nil;
                     free(w);
-                    NSError *e2 = nil; id<MTLLibrary> l2 = t2 ? [dev newLibraryWithSource:t2 options:nil error:&e2] : nil;
+                    NSError *e2 = nil; id<MTLLibrary> l2 = t2 ? [dev newLibraryWithSource:t2 options:dm_src_compile_options() error:&e2] : nil;
                     if (!l2 && atomic_fetch_add(&bad, 1) < 5) pl([NSString stringWithFormat:@"【红】着色器准备：%@ 的整数输出版本编不过：%@", s.name, e2.localizedDescription ?: @"改写没做成"]);
                 }
                 int n = atomic_fetch_add(&fin, 1) + 1; if (n % 500 == 0) pl([NSString stringWithFormat:@"着色器准备：%d / %d，已用 %.0f 秒，温控档位 %ld", n, total, CFAbsoluteTimeGetCurrent() - t0, (long)NSProcessInfo.processInfo.thermalState]);
