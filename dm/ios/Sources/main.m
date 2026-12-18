@@ -2,6 +2,8 @@
 // The game files (RomFS) ship inside the App at <App>/romfs; Documents/romfs.img (one image, scripts/push_romfs.sh; its name in any letter case) or a Documents/romfs folder is also accepted (lets you swap them without reinstalling). The DLC folder aoc/ likewise: Documents/aoc, else <App>/aoc.
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
+#import <dlfcn.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -291,6 +293,36 @@ static NSString *shell_game_dm(NSString *doc) { char e[512] = {0}; return shell_
 // Called from the library (Library.swift) when the player picks a game: what boot_env does for the one-game package (the game's
 // environment and module names), then the host's early loading. One game per process -- dm_profile, the framework image and the module
 // names are read once -- so a second call is refused and returning to the library is a relaunch of the app.
+// Every game in the library shares the app's one system Metal shader cache, and iOS caps each cache file at about 1 GiB. One
+// big game's shader prep filled it and evicted the others, so choosing another game afterwards showed "Preparing shaders"
+// again. Metal's MTLSetShaderCachePath SPI (the private API WebKit and Chromium use) points this run at its own folder before
+// the first Metal device or shader compiler is made, so each game's compiled shaders stay in Library/Caches/metal-<tid>/ and
+// never evict another game's. Call it before any MTLDevice exists: a later call is ignored by Metal.
+static void metal_cache_for_game(NSString *tid) {
+    static int done;
+    if (done) return;
+    done = 1;
+    if (!tid.length) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    if (!caches.length) return;
+    NSString *dir = [caches stringByAppendingPathComponent:[@"metal-" stringByAppendingString:tid]];
+    NSError *err = nil;
+    if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&err]) {
+        fprintf(stderr, "boot: Metal shader cache folder %s: %s\n", dir.UTF8String, err ? err.localizedDescription.UTF8String : "cannot create");
+        return;
+    }
+    void *metal = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_NOW | RTLD_GLOBAL);
+    void *setp = dlsym(metal ? metal : RTLD_DEFAULT, "MTLSetShaderCachePath");
+    if (!setp) { fprintf(stderr, "boot: Metal shader cache: MTLSetShaderCachePath unavailable; using the shared app cache\n"); return; }
+    CFStringRef s = CFStringCreateWithCString(NULL, dir.fileSystemRepresentation, kCFStringEncodingUTF8);
+    if (s) { ((void (*)(CFStringRef))setp)(s); CFRelease(s); }
+    void *getp = dlsym(metal ? metal : RTLD_DEFAULT, "MTLGetShaderCachePath");
+    char got[PATH_MAX] = {0}; CFStringRef gp = getp ? ((CFStringRef (*)(void))getp)() : NULL;
+    if (gp) { CFStringGetFileSystemRepresentation(gp, got, sizeof got); CFRelease(gp); }
+    fprintf(stderr, "boot: Metal shader cache %s (per-game %s)\n", got[0] ? got : "(null: Metal chose its own)", dir.fileSystemRepresentation);
+}
+
 const char *dm_shell_start_game(const char *tid) {
     static char err[512]; static int started;
     if (started) return "A game is already running. Close the app and open it again.";
@@ -298,6 +330,7 @@ const char *dm_shell_start_game(const char *tid) {
     NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
     NSString *dm = shell_game_dm_for(doc, @(tid), err, sizeof err);
     if (!dm) return err[0] ? err : "This game cannot start.";
+    metal_cache_for_game(@(tid));
     chdir(doc.fileSystemRepresentation);
     // The process-wide argv, the one boot_thread hands dm_main: the host refuses a preload whose arguments differ from main's
     // (main.c), so both must be the same array -- not a local one.
