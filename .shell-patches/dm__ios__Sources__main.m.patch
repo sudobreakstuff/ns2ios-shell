@@ -127,7 +127,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
          BOOL dir = NO;
          if (![fm fileExistsAtPath:d isDirectory:&dir] || !dir) continue;
          setenv("DM_AOC_DIR", d.fileSystemRepresentation, 0);
-@@ -105,9 +158,285 @@
+@@ -105,9 +158,289 @@
  // Why a slim build found no usable game files: the verdict on Documents/romfs.img (the first of romfs_document_images), in the log and for the screen (front_ios_boot_message). NULL when the build has no romfs.id
  static char g_boot_message[640];
  const char *front_ios_boot_message(void) { return g_boot_message[0] ? g_boot_message : NULL; }
@@ -311,8 +311,12 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
 +    int ok = got[0] && strstr(got, [@"metal-" stringByAppendingString:tid].UTF8String) != NULL;
 +    fprintf(stderr, "boot: Metal shader cache %s (per-game %s%s)\n", got[0] ? got : "(null: Metal chose its own)",
 +            dir.fileSystemRepresentation, ok ? "" : "; not applied, using the shared cache");
-+    if (ok) { g_metal_cache_tid = [tid copy]; g_metal_cache_state = 1; }
-+    else g_metal_cache_state = -1;
++    if (ok) {
++        g_metal_cache_tid = [tid copy]; g_metal_cache_state = 1;
++        // dm_shader_prep.m keeps its "already compiled" marker beside this game's cache, so changing or clearing a game's
++        // cache folder cannot leave a stale marker saying its source shaders were already compiled.
++        setenv("DM_SHADER_CACHE_DIR", dir.fileSystemRepresentation, 1);
++    } else g_metal_cache_state = -1;
 +}
 +
 +static NSString *library_state_path(NSString *doc, NSString *name) {
@@ -413,7 +417,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
  
  // Why this device cannot run the games: its GPU has no BC texture formats, which the games' textures use and the host does not decompress (dm/gfx/tex/README.md; the A16 and older,
  // GitHub issue #704), so the screen says so instead of Metal aborting at the game's first BC texture. NULL on a supported device. Called by startGame (front_ios.m) once the launcher has set
-@@ -127,7 +456,8 @@
+@@ -127,7 +460,8 @@
      int rc = romfs_id_check([NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"romfs.id"].fileSystemRepresentation,
                              (romfs_document_images(doc).firstObject ?: [doc stringByAppendingPathComponent:@"romfs.img"]).fileSystemRepresentation, &want, &got);
      if (rc == ROMFS_ID_OK || rc == ROMFS_ID_NONE) return;
@@ -423,7 +427,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
      fprintf(stderr, "[RED] boot: %s\n", g_boot_message);
  }
  
-@@ -142,7 +472,9 @@
+@@ -142,7 +476,9 @@
          variantText = [NSString stringWithContentsOfFile:variantEnv encoding:NSUTF8StringEncoding error:nil];
          BOOL directory = NO;
          if (!variantText.length || ![fm fileExistsAtPath:variantRom isDirectory:&directory] || !directory) {
@@ -434,7 +438,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
              fprintf(stderr, "[RED] boot: %s\n", g_boot_message);
              return false;
          }
-@@ -161,7 +493,17 @@
+@@ -161,7 +497,17 @@
      NSDictionary *settings_file = settings_data ? [NSJSONSerialization JSONObjectWithData:settings_data options:0 error:nil] : nil;
      for (NSDictionary *row in settings_file[@"settings"]) if ([row[@"env"] isKindOfClass:NSString.class]) [launcher_keys addObject:row[@"env"]];
  #endif
@@ -453,7 +457,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
          BOOL required = [ef isEqualToString:variantEnv];
          NSString *txt = required ? variantText : [NSString stringWithContentsOfFile:ef encoding:NSUTF8StringEncoding error:nil];
          for (NSString *raw in [txt componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
-@@ -197,14 +539,36 @@
+@@ -197,14 +543,36 @@
      return true;
  }
  
@@ -492,7 +496,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
          NSURL *u = [NSURL fileURLWithPath:[doc stringByAppendingPathComponent:d]]; NSError *e = nil;
          if ([fm fileExistsAtPath:u.path] && ![u setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:&e]) fprintf(stderr, "boot: %s could not be excluded from backup: %s\n", d.UTF8String, e.localizedDescription.UTF8String);
      }
-@@ -232,10 +596,67 @@
+@@ -232,10 +600,67 @@
      NSString *lang = [NSBundle.mainBundle objectForInfoDictionaryKey:@"DMLanguage"];
      if (!getenv("DM_LANG") && [lang isKindOfClass:NSString.class] && lang.length) setenv("DM_LANG", lang.UTF8String, 0);
      fprintf(stderr, "boot: game language %s\n", getenv("DM_LANG") ?: "en-US");
@@ -561,7 +565,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
      setenv("DM_ALBUM_DIR", [doc stringByAppendingPathComponent:@"album"].fileSystemRepresentation, 0);   // local album screenshots (hle_album.c), visible in Files; created lazily on first save
      setenv("DM_SDCARD", [doc stringByAppendingPathComponent:@"sdmc"].fileSystemRepresentation, 0);   // SD card (hle_fs.c MountSdCard), visible in Files; created lazily on first mount
      setenv("DM_SYSTEM_DIR", [doc stringByAppendingPathComponent:@"system"].fileSystemRepresentation, 0);
-@@ -246,6 +667,12 @@
+@@ -246,6 +671,12 @@
      if ([fm fileExistsAtPath:pso]) setenv("DM_PSO_BUNDLE", pso.fileSystemRepresentation, 0);
      chdir(doc.fileSystemRepresentation);
      g_argv[0] = strdup("dmhost"); g_argv[1] = strdup(dm.fileSystemRepresentation); g_argc = 2;
@@ -574,7 +578,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
      dm_host_preload_start(g_argc, g_argv);   // Module tables / relocation / takeover run early in the background, in parallel with UIKit startup (and the launcher: the settings it sets are read when the game starts)
      return 1;
  }
-@@ -258,6 +685,11 @@
+@@ -258,6 +689,11 @@
  static NSString *program_env(void) {
      NSFileManager *fm = NSFileManager.defaultManager;
      NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0], *res = NSBundle.mainBundle.resourcePath;
@@ -586,7 +590,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
      NSString *dmdir = [res stringByAppendingPathComponent:@"dm"], *msl = [res stringByAppendingPathComponent:@"msl"], *prog = nil;
      NSString *plist = [NSString stringWithContentsOfFile:[dmdir stringByAppendingPathComponent:@"programs.txt"] encoding:NSUTF8StringEncoding error:nil];
      if (plist) {
-@@ -313,6 +745,20 @@
+@@ -313,6 +749,20 @@
      if (!romfs) return nil;
      fprintf(stderr, "boot: game files %s\n", romfs.fileSystemRepresentation);
      setenv("DM_ROMFS", romfs.fileSystemRepresentation, 0);
@@ -607,7 +611,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
      // The RomFS of the application's other programs (scripts/pack_nup.py, a Switch 2 Edition's Switch 1 program), which the game mounts by program index (hle_fs.c): in the app beside its
      // RomFS, also when that RomFS is Documents/romfs.img
      NSString *sib = [(prog ? [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:prog] : NSBundle.mainBundle.resourcePath) stringByAppendingPathComponent:@"romfs_programs"];
-@@ -332,11 +778,19 @@
+@@ -332,11 +782,19 @@
      fprintf(stderr, "boot: dm_main returned %d\n", rc);
      return NULL;
  }

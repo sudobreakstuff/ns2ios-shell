@@ -338,8 +338,12 @@ static void metal_cache_for_game(NSString *tid) {
     int ok = got[0] && strstr(got, [@"metal-" stringByAppendingString:tid].UTF8String) != NULL;
     fprintf(stderr, "boot: Metal shader cache %s (per-game %s%s)\n", got[0] ? got : "(null: Metal chose its own)",
             dir.fileSystemRepresentation, ok ? "" : "; not applied, using the shared cache");
-    if (ok) { g_metal_cache_tid = [tid copy]; g_metal_cache_state = 1; }
-    else g_metal_cache_state = -1;
+    if (ok) {
+        g_metal_cache_tid = [tid copy]; g_metal_cache_state = 1;
+        // dm_shader_prep.m keeps its "already compiled" marker beside this game's cache, so changing or clearing a game's
+        // cache folder cannot leave a stale marker saying its source shaders were already compiled.
+        setenv("DM_SHADER_CACHE_DIR", dir.fileSystemRepresentation, 1);
+    } else g_metal_cache_state = -1;
 }
 
 static NSString *library_state_path(NSString *doc, NSString *name) {

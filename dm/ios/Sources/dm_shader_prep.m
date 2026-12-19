@@ -161,7 +161,10 @@ static NSString *marker(NSArray<DmSrc *> *src) {
     unsigned long long n = 0, bytes = 0;
     for (DmSrc *s in src) { n++; bytes += s.size; }
     if (n) tag = [tag stringByAppendingFormat:@"-%llux%llu", n, bytes];
-    NSString *c = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    // main.m's metal_cache_for_game points each game at its own Metal cache folder (DM_SHADER_CACHE_DIR): keep the marker
+    // there, so moving or clearing that game's cache cannot leave an old marker saying its shaders were compiled.
+    const char *ce = getenv("DM_SHADER_CACHE_DIR");
+    NSString *c = ce && *ce ? @(ce) : NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
     long v = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion * 100 + NSProcessInfo.processInfo.operatingSystemVersion.minorVersion;
     return [c stringByAppendingPathComponent:[NSString stringWithFormat:@"dm_shader_prep_%@_%ld.done", tag, v]];
 }
