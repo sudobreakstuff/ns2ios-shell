@@ -430,6 +430,7 @@ const char *dm_shell_start_game(const char *tid) {
 // library: exactly one game, entered at launch, as before.
 int dm_shell_game_count(void) { return 1; }
 int dm_shell_library_needed(void) { return 0; }
+int dm_shell_booted_game(void) { return 0; }
 const char *dm_shell_start_game(const char *tid) { (void)tid; return "This package runs the game it was built with."; }
 #endif
 
