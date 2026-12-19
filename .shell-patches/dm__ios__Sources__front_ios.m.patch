@@ -1,17 +1,18 @@
 diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
 --- a/dm/ios/Sources/front_ios.m
 +++ b/dm/ios/Sources/front_ios.m
-@@ -37,6 +37,9 @@
+@@ -37,6 +37,10 @@
  const char *front_ios_device_check(void);   // main.m: why this device cannot run the games (its GPU has no BC textures; NULL = supported)
  bool front_ios_hud_enabled_from_saved_choice(void);   // main.m: the saved choice enabled Metal's HUD at launch
  bool dm_show_launcher(void *view_controller, void (*done)(void));   // Launcher.swift: false = no launcher (no dm/launcher.json, or DM_LAUNCHER=0)
 +int dm_shell_library_needed(void);   // main.m: zero or several games in the bundle -- the library picks one instead of starting at launch
++int dm_shell_booted_game(void);   // main.m: boot_env already started the game this launch was for (its Metal cache folder chosen before UIKit)
 +void dm_show_library(void *view_controller, void (*picked)(const char *tid), void (*cancelled)(void));   // Library.swift
 +void dm_cheats_after_launcher(void);   // hle_cheats.c: the load dm_cheats_init skipped at launch, run now that the screen is done
  void dm_prewarm_upload_schedule(void);
  
  static CAMetalLayer *g_layer;
-@@ -123,6 +126,20 @@
+@@ -123,6 +127,20 @@
  }
  static CGFloat g_picture_aspect = DM_PICTURE_16_9;   // the presented picture's width / height (front_picture_shape); main thread
  static void launcher_done(void) { [g_root startGame]; }
@@ -32,7 +33,7 @@ diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
  @implementation DmRootVC
  - (void)loadView { self.view = [DmRootView new]; }
  - (void)showHint:(NSString *)text {   // why the game cannot start, centered over the black screen
-@@ -146,7 +163,10 @@
+@@ -146,7 +164,10 @@
      front_ios_notify_setup();
      if (!front_ios_boot_ok()) {   // No game files: show a hint and do not start the host
          const char *why = front_ios_boot_message();
@@ -44,7 +45,7 @@ diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
      }
      front_ios_audio_watch();
  #if defined(__IPHONE_27_0)   // compiled only with an SDK that has the scene accessory API
-@@ -170,6 +190,29 @@
+@@ -170,6 +191,29 @@
  }
  #endif
  // The game view, the pad and the frame-rate counter are made once the launcher has set the switches they read (DM_SHOW_FPS, DM_METAL_HUD); the host's loading began at app launch (main.m)
@@ -74,7 +75,7 @@ diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
  - (void)startGame {
      if (self.game) return;
      const char *net = getenv("DM_NETWORK");
-@@ -185,6 +228,7 @@
+@@ -185,6 +229,7 @@
          if (slot > 0 && (mask & (1u << slot))) {
              char num[4]; snprintf(num, sizeof num, "%d", slot + 1);
              setenv("DM_USER", num, 0);
@@ -82,7 +83,7 @@ diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
          }
      }
      front_hud_env();   // apply the Play selection before the device check and game view (GitHub issue #840)
-@@ -224,6 +268,9 @@
+@@ -224,6 +269,9 @@
      tv_attach();   // a TV connected while the launcher showed
      const char *mute = getenv("DM_AUDIO_MUTE");
      if (mute) dm_audio_mute_set(atoi(mute) != 0);
@@ -92,7 +93,7 @@ diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
      front_ios_boot();
  }
  - (void)viewDidLayoutSubviews {
-@@ -266,12 +313,17 @@
+@@ -266,12 +314,17 @@
  - (void)viewDidAppear:(BOOL)a {
      [super viewDidAppear:a];
      if (!front_ios_boot_ok() && front_ios_boot_message() && !self.presentedViewController) {   // a slim build whose game file image is missing or another version (main.m)
@@ -104,7 +105,7 @@ diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
      }
      if (self.launched || !front_ios_boot_ok()) return;
      self.launched = YES; g_root = self;
-+    if (dm_shell_library_needed()) {   // zero or several games: the library first, and the host starts only once one is picked
++    if (dm_shell_library_needed() && !dm_shell_booted_game()) {   // zero or several games: the library first, and the host starts only once one is picked
 +        dm_show_library((__bridge void *)self, library_picked, library_cancelled);
 +        front_ios_notify_ask();
 +        return;
@@ -112,3 +113,45 @@ diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
      if (!dm_show_launcher((__bridge void *)self, launcher_done)) [self startGame];   // the settings screen first (Launcher.swift), when the app has one
      front_ios_notify_ask();
  }
+@@ -549,13 +602,13 @@
+ @end
+ static DmNotifyDelegate *g_notify_delegate;
+ static void front_ios_notify_setup(void) {   // at each start: the delegate, and no notification left from an earlier hand-off (the app is open now)
+-    if (!multi_program()) return;
++    if (!multi_program() && !dm_shell_library_needed()) return;
+     UNUserNotificationCenter *c = UNUserNotificationCenter.currentNotificationCenter;
+     g_notify_delegate = [DmNotifyDelegate new]; c.delegate = g_notify_delegate;
+     [c removeAllPendingNotificationRequests]; [c removeAllDeliveredNotifications];
+ }
+ static void front_ios_notify_ask(void) {   // iOS asks the player only while the choice is not made, so this shows a prompt at the first start alone
+-    if (!multi_program()) return;
++    if (!multi_program() && !(dm_shell_library_needed() && !dm_shell_booted_game())) return;
+     [UNUserNotificationCenter.currentNotificationCenter requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound completionHandler:^(BOOL granted, NSError *e) {
+         LOG("front end: notifications %s%s%s", granted ? "allowed" : "not allowed", e ? ": " : "", e ? e.localizedDescription.UTF8String : ""); }];
+ }
+@@ -598,6 +651,25 @@
+     if (dispatch_semaphore_wait(added, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) LOG("[RED] front end: the notification for program %d was not scheduled within 2 s", index);
+     else if (err) LOG("[RED] front end: the notification for program %d could not be scheduled: %s", index, err.localizedDescription.UTF8String);
+     else LOG("front end: \"Starting %s\" shown, notification for program %d scheduled", nm.UTF8String, index);
++}
++// The library picked a game whose own Metal shader cache folder this process was not started with (main.m): the app ends and
++// the next launch boots that game directly. Same notice + local notification hand-off as the multi-program one above.
++void front_library_handoff(const char *name) {
++    NSString *nm = name && *name ? @(name) : @"the game";
++    if (!notify_allowed()) {
++        handoff_notice([NSString stringWithFormat:@"Open the app again to start %@.", nm]);
++        LOG("front end: library pick %s starts at the next start of the app (notifications not allowed)", nm.UTF8String);
++        usleep(3000 * 1000); return;
++    }
++    handoff_notice([NSString stringWithFormat:@"Starting %@\u2026", nm]);
++    usleep(1500 * 1000);
++    UNMutableNotificationContent *c = [UNMutableNotificationContent new]; c.body = [NSString stringWithFormat:@"Tap to start %@", nm];
++    UNNotificationRequest *r = [UNNotificationRequest requestWithIdentifier:@"dm.library" content:c trigger:[UNTimeIntervalNotificationTrigger triggerWithTimeInterval:1.0 repeats:NO]];
++    __block NSError *err = nil; dispatch_semaphore_t added = dispatch_semaphore_create(0);
++    [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:r withCompletionHandler:^(NSError *e) { err = e; dispatch_semaphore_signal(added); }];
++    if (dispatch_semaphore_wait(added, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) LOG("[RED] front end: the notification for %s was not scheduled within 2 s", nm.UTF8String);
++    else if (err) LOG("[RED] front end: the notification for %s could not be scheduled: %s", nm.UTF8String, err.localizedDescription.UTF8String);
++    else LOG("front end: \"Starting %s\" shown, notification scheduled", nm.UTF8String);
+ }
+ void front_run(void (*guest)(void)) { guest(); }   // Already on main.m's big-stack thread
+ 

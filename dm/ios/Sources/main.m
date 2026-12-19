@@ -37,6 +37,7 @@ int dm_shader_prep_begin(void (^done)(void));      // dm_shader_prep.m: compile 
 UIViewController *front_ios_root(void);
 UIInterfaceOrientationMask front_ios_app_orientations(void);   // front_ios.m: the orientations Rotation allows (DM_ROTATION)
 void front_ios_focus_event(int ev);
+void front_library_handoff(const char *name);   // front_ios.m: the library pick needs a fresh app process (per-game Metal cache)
 
 static char *g_argv[16]; static int g_argc;   // 2 fixed + the Guest library's module names (a shell has no module list compiled in)
 
@@ -293,44 +294,93 @@ static NSString *shell_game_dm(NSString *doc) { char e[512] = {0}; return shell_
 // Called from the library (Library.swift) when the player picks a game: what boot_env does for the one-game package (the game's
 // environment and module names), then the host's early loading. One game per process -- dm_profile, the framework image and the module
 // names are read once -- so a second call is refused and returning to the library is a relaunch of the app.
-// Every game in the library shares the app's one system Metal shader cache, and iOS caps each cache file at about 1 GiB. One
-// big game's shader prep filled it and evicted the others, so choosing another game afterwards showed "Preparing shaders"
-// again. Metal's MTLSetShaderCachePath SPI (the private API WebKit and Chromium use) points this run at its own folder before
-// the first Metal device or shader compiler is made, so each game's compiled shaders stay in Library/Caches/metal-<tid>/ and
-// never evict another game's. Call it before any MTLDevice exists: a later call is ignored by Metal.
+// Every game in the library used to share the app's one system Metal shader cache, and iOS caps each cache folder at about 1 GiB.
+// One big game's shader prep filled it and evicted the others, so switching back showed "Preparing shaders" again. Metal's
+// MTLSetShaderCachePath SPI (the private API WebKit and Chromium use) points the process at its own folder before the first MTLDevice
+// or shader compiler is made, so each game's compiled shaders stay in Library/Caches/metal-<tid>/ and never evict another game's.
+// The call is only honoured before Metal starts, and the library UI itself has a Metal device -- so the folder is chosen in boot_env
+// (still before UIApplicationMain) from the game this launch is for. Picking a game whose folder this process does not already have
+// writes Documents/ns2ios/.library-next and hands off to a new launch (a local notification opens the app again, as multi-program
+// apps already do); that launch sets the folder in boot_env and starts the game directly, skipping the library page. A plain cold
+// launch primes the folder of the last played game (Documents/ns2ios/.library-last) so picking it again starts in this process.
+static NSString *g_metal_cache_tid;
+static int g_metal_cache_state;   // 0 not tried yet, 1 active for g_metal_cache_tid, -1 unavailable (shared cache)
+static int g_shell_game_started, g_shell_booted_game;
+
+int dm_shell_booted_game(void) { return g_shell_booted_game; }
+
 static void metal_cache_for_game(NSString *tid) {
-    static int done;
-    if (done) return;
-    done = 1;
+    if (g_metal_cache_state) return;
     if (!tid.length) return;
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-    if (!caches.length) return;
+    if (!caches.length) { g_metal_cache_state = -1; return; }
     NSString *dir = [caches stringByAppendingPathComponent:[@"metal-" stringByAppendingString:tid]];
     NSError *err = nil;
     if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&err]) {
         fprintf(stderr, "boot: Metal shader cache folder %s: %s\n", dir.UTF8String, err ? err.localizedDescription.UTF8String : "cannot create");
+        g_metal_cache_state = -1;
         return;
     }
     void *metal = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_NOW | RTLD_GLOBAL);
     void *setp = dlsym(metal ? metal : RTLD_DEFAULT, "MTLSetShaderCachePath");
-    if (!setp) { fprintf(stderr, "boot: Metal shader cache: MTLSetShaderCachePath unavailable; using the shared app cache\n"); return; }
+    if (!setp) {
+        fprintf(stderr, "boot: Metal shader cache: MTLSetShaderCachePath unavailable; using the shared app cache\n");
+        g_metal_cache_state = -1;
+        return;
+    }
     CFStringRef s = CFStringCreateWithCString(NULL, dir.fileSystemRepresentation, kCFStringEncodingUTF8);
     if (s) { ((void (*)(CFStringRef))setp)(s); CFRelease(s); }
     void *getp = dlsym(metal ? metal : RTLD_DEFAULT, "MTLGetShaderCachePath");
     char got[PATH_MAX] = {0}; CFStringRef gp = getp ? ((CFStringRef (*)(void))getp)() : NULL;
     if (gp) { CFStringGetFileSystemRepresentation(gp, got, sizeof got); CFRelease(gp); }
-    fprintf(stderr, "boot: Metal shader cache %s (per-game %s)\n", got[0] ? got : "(null: Metal chose its own)", dir.fileSystemRepresentation);
+    // MTLGetShaderCachePath resolves /var to /private/var and may add a subfolder, so look for this game's folder name.
+    int ok = got[0] && strstr(got, [@"metal-" stringByAppendingString:tid].UTF8String) != NULL;
+    fprintf(stderr, "boot: Metal shader cache %s (per-game %s%s)\n", got[0] ? got : "(null: Metal chose its own)",
+            dir.fileSystemRepresentation, ok ? "" : "; not applied, using the shared cache");
+    if (ok) { g_metal_cache_tid = [tid copy]; g_metal_cache_state = 1; }
+    else g_metal_cache_state = -1;
 }
 
-const char *dm_shell_start_game(const char *tid) {
-    static char err[512]; static int started;
-    if (started) return "A game is already running. Close the app and open it again.";
-    if (!tid || !*tid) return "No game chosen.";
-    NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
-    NSString *dm = shell_game_dm_for(doc, @(tid), err, sizeof err);
-    if (!dm) return err[0] ? err : "This game cannot start.";
-    metal_cache_for_game(@(tid));
+static NSString *library_state_path(NSString *doc, NSString *name) {
+    return [[doc stringByAppendingPathComponent:@"ns2ios"] stringByAppendingPathComponent:name];
+}
+static NSString *library_read_tid(NSString *path) {
+    NSString *s = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (s.length != 16) return nil;
+    NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"];
+    if ([s rangeOfCharacterFromSet:hex.invertedSet].location != NSNotFound) return nil;
+    return s.uppercaseString;
+}
+static BOOL library_write_tid(NSString *path, NSString *tid) {
+    NSString *dir = path.stringByDeletingLastPathComponent;
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return [[tid stringByAppendingString:@"\n"] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+static void library_write_last(NSString *doc, NSString *tid) {
+    library_write_tid(library_state_path(doc, @".library-last"), tid);
+}
+// The same record Library.swift keeps in ns2ios/state.json: the handoff exits before its callback could record it.
+static void library_update_state(NSString *doc, NSString *tid) {
+    NSString *path = [[doc stringByAppendingPathComponent:@"ns2ios"] stringByAppendingPathComponent:@"state.json"];
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    NSDictionary *root = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+    NSMutableDictionary *games = ([root isKindOfClass:NSDictionary.class] && [root[@"games"] isKindOfClass:NSDictionary.class])
+        ? [root[@"games"] mutableCopy] : [NSMutableDictionary dictionary];
+    games[tid] = @([[NSDate date] timeIntervalSince1970]);
+    NSData *out = [NSJSONSerialization dataWithJSONObject:@{@"games": games} options:NSJSONWritingSortedKeys error:nil];
+    if (out && [out writeToFile:path atomically:YES]) fprintf(stderr, "library: last played %s\n", tid.UTF8String);
+}
+static NSString *library_game_name(NSString *tid) {
+    NSString *fw = shell_game_framework(tid, NULL);
+    if (!fw) return tid;
+    NSData *d = [NSData dataWithContentsOfFile:[fw stringByAppendingPathComponent:@"game.json"]];
+    id root = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+    NSString *name = [root isKindOfClass:NSDictionary.class] ? root[@"name"] : nil;
+    return [name isKindOfClass:NSString.class] && name.length ? name : tid;
+}
+static void shell_preload_game(NSString *doc, NSString *dm) {
     chdir(doc.fileSystemRepresentation);
     // The process-wide argv, the one boot_thread hands dm_main: the host refuses a preload whose arguments differ from main's
     // (main.c), so both must be the same array -- not a local one.
@@ -343,7 +393,35 @@ const char *dm_shell_start_game(const char *tid) {
       NSString *all = [@[prev, [keys componentsJoinedByString:@" "]] componentsJoinedByString:@" "];
       setenv("DM_ENV_FILE_KEYS", [all stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].UTF8String, 1); }
     dm_host_preload_start(g_argc, g_argv);   // module tables, relocation and take-over in the background while the settings page comes up
-    started = 1;
+}
+
+const char *dm_shell_start_game(const char *tid) {
+    static char err[512];
+    if (g_shell_game_started) return "A game is already running. Close the app and open it again.";
+    if (!tid || !*tid) return "No game chosen.";
+    NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
+    NSString *want = [@(tid) uppercaseString];
+    NSString *dm = shell_game_dm_for(doc, want, err, sizeof err);
+    if (!dm) return err[0] ? err : "This game cannot start.";
+    // This process's Metal cache folder was chosen before UIKit started (the library page itself uses Metal), so a game with a
+    // different folder needs a fresh process. If the SPI was unavailable the shared cache stays and it starts here.
+    if (g_metal_cache_state != -1 && !(g_metal_cache_state == 1 && [g_metal_cache_tid isEqualToString:want])) {
+        if (!library_write_tid(library_state_path(doc, @".library-next"), want)) {
+            snprintf(err, sizeof err, "%s", dm_ui("写不进游戏的启动记录，请检查储存空间后重试。", "Could not write the launch record; check free storage and try again."));
+            return err;
+        }
+        library_write_last(doc, want);
+        library_update_state(doc, want);
+        fprintf(stderr, "library: %s starts in a fresh app process for its own Metal shader cache\n", want.UTF8String);
+        NSString *name = library_game_name(want);
+        front_library_handoff(name.UTF8String);
+        fflush(stderr);
+        _exit(0);
+    }
+    metal_cache_for_game(want);   // no-op when boot_env already set this game's folder
+    library_write_last(doc, want);
+    shell_preload_game(doc, dm);
+    g_shell_game_started = 1;
     return NULL;
 }
 #endif
@@ -538,6 +616,25 @@ static int boot_env(void) {
         setenv("DM_GUEST_FILE_DIR", NSTemporaryDirectory().fileSystemRepresentation, 0);
         setenv("DM_FONT_DIR", [[res stringByAppendingPathComponent:@"dm"] stringByAppendingPathComponent:@"font"].fileSystemRepresentation, 0);
         chdir(doc.fileSystemRepresentation);
+        {
+            NSString *nextp = library_state_path(doc, @".library-next");
+            NSString *next_tid = library_read_tid(nextp);
+            NSString *boot_tid = next_tid ?: library_read_tid(library_state_path(doc, @".library-last"));
+            if (boot_tid.length) metal_cache_for_game(boot_tid);
+            if (next_tid) {
+                [fm removeItemAtPath:nextp error:nil];
+                NSString *dm = shell_game_dm_for(doc, next_tid, g_boot_message, sizeof g_boot_message);
+                if (dm) {
+                    fprintf(stderr, "boot: library picked %s; starting it with its own Metal shader cache\n", next_tid.UTF8String);
+                    shell_preload_game(doc, dm);
+                    g_shell_game_started = 1;
+                    g_shell_booted_game = 1;
+                    return 1;
+                }
+                fprintf(stderr, "[RED] boot: library pick %s could not start: %s\n", next_tid.UTF8String, g_boot_message);
+                g_boot_message[0] = 0;
+            }
+        }
         fprintf(stderr, "boot: library mode, %d game(s) in this app (the host starts when one is picked)\n", dm_shell_game_count());
         return 1;
     }
