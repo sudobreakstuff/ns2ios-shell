@@ -38,7 +38,7 @@ def _replace(src, dst, tries=40):
 
 def cut_from_unit(stem, names):
     """A side library can indicate that the base was cut from another source. Check vertex reflection too, since iOS packing can omit the pulling library."""
-    return any(stem + c + '.metallib' in names for c in 'xfpv')
+    return any(stem + c + '.metallib' in names for c in 'xfpvd')
 
 
 def clone(src, dst):

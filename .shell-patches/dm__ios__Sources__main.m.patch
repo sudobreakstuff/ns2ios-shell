@@ -2,7 +2,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
 --- a/dm/ios/Sources/main.m
 +++ b/dm/ios/Sources/main.m
 @@ -2,6 +2,8 @@
- // The game files (RomFS) ship inside the App at <App>/romfs; Documents/romfs.img (one image, scripts/push_romfs.sh; its name in any letter case) or a Documents/romfs folder is also accepted (lets you swap them without reinstalling). The DLC folder aoc/ likewise: Documents/aoc, else <App>/aoc.
+ // The game files (RomFS) ship inside the App at <App>/romfs; Documents/romfs.img (one image, scripts/push_romfs.sh; its name in any letter case, any *.img for a build with romfs.id) or a Documents/romfs folder is also accepted (lets you swap them without reinstalling). The DLC folder aoc/ likewise: Documents/aoc, else <App>/aoc.
  #import <UIKit/UIKit.h>
  #import <Metal/Metal.h>
 +#import <dlfcn.h>
@@ -46,7 +46,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
  
  // Documents/romfs.img, one RomFS image file (dm/tools/romfs_image.py, scripts/push_romfs.sh): only a complete one counts. Its index is written last and ends the file, so a copy cut off partway is skipped
  static int romfs_image_complete(NSString *path) {
-@@ -44,15 +56,41 @@
+@@ -44,18 +56,43 @@
      if (rc != ROMFS_ID_OK && rc != ROMFS_ID_NONE) fprintf(stderr, "[RED] boot: Documents/%s is not the image this build needs (verdict %d); not used\n", img.lastPathComponent.UTF8String, rc);
      return rc == ROMFS_ID_OK || rc == ROMFS_ID_NONE;
  }
@@ -64,24 +64,27 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
 +    return [path.lastPathComponent isEqualToString:@"romfs.img"] ? 0 : 1;
 +}
  // The images in Documents: romfs.img in any letter case, romfs.img itself first. The NSP script writes the image as RomFS.img (extract/<version>/RomFS.img) and the Mac's
- // file system ignores letter case, but iOS's does not: a copy made through Finder or the Files app keeps the source's name, which an exact lookup of romfs.img never finds
+ // file system ignores letter case, but iOS's does not: a copy made through Finder or the Files app keeps the source's name, which an exact lookup of romfs.img never finds.
+ // A build with romfs.id takes any *.img (a player may name it after the game, DarkSoulsRemastered.img): the identity picks the right one, so a stray image is skipped, not used
 +// One level down counts too: a separate-data package leaves the image and its msl folder together in <ipa>_data, and the player copies that
 +// folder into Documents as a whole rather than opening it (the packer says so, and the two-copies way still works for those who prefer it)
  static NSArray<NSString *> *romfs_document_images(NSString *doc) {
 +    NSFileManager *fm = NSFileManager.defaultManager;
      NSMutableArray<NSString *> *imgs = [NSMutableArray array];
+     BOOL anyName = [NSFileManager.defaultManager fileExistsAtPath:[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"romfs.id"]];
 -    for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:doc error:nil])
--        if ([n caseInsensitiveCompare:@"romfs.img"] == NSOrderedSame) [imgs addObject:[doc stringByAppendingPathComponent:n]];
+-        if ([n caseInsensitiveCompare:@"romfs.img"] == NSOrderedSame || (anyName && ![n hasPrefix:@"."] && [n.pathExtension caseInsensitiveCompare:@"img"] == NSOrderedSame))
+-            [imgs addObject:[doc stringByAppendingPathComponent:n]];
 +    for (NSString *n in [fm contentsOfDirectoryAtPath:doc error:nil]) {
 +        NSString *p = [doc stringByAppendingPathComponent:n];
-+        if ([n caseInsensitiveCompare:@"romfs.img"] == NSOrderedSame) { [imgs addObject:p]; continue; }
++        if ([n caseInsensitiveCompare:@"romfs.img"] == NSOrderedSame || (anyName && ![n hasPrefix:@"."] && [n.pathExtension caseInsensitiveCompare:@"img"] == NSOrderedSame)) { [imgs addObject:p]; continue; }
 +        if (romfs_not_a_data_folder(n)) continue;
 +        BOOL dir = NO;
 +        if (![fm fileExistsAtPath:p isDirectory:&dir] || !dir) continue;
 +        // No recursion: a data folder holds its image at its top, and walking a 300,000-file RomFS folder at boot is what this
 +        // used to cost when a folder copy was left behind
 +        for (NSString *m in [fm contentsOfDirectoryAtPath:p error:nil])
-+            if ([m caseInsensitiveCompare:@"romfs.img"] == NSOrderedSame) { [imgs addObject:[p stringByAppendingPathComponent:m]]; break; }
++            if ([m caseInsensitiveCompare:@"romfs.img"] == NSOrderedSame || (anyName && ![m hasPrefix:@"."] && [m.pathExtension caseInsensitiveCompare:@"img"] == NSOrderedSame)) { [imgs addObject:[p stringByAppendingPathComponent:m]]; break; }
 +    }
      [imgs sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
 -        BOOL ea = [a.lastPathComponent isEqualToString:@"romfs.img"], eb = [b.lastPathComponent isEqualToString:@"romfs.img"];
@@ -92,7 +95,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
      }];
      return imgs;
  }
-@@ -81,8 +119,15 @@
+@@ -84,8 +121,15 @@
      NSString *documentFolder = [doc stringByAppendingPathComponent:@"romfs"];
      if ([fm fileExistsAtPath:[documentFolder stringByAppendingPathComponent:@(DM_GAME_ROMFS_MARKER)]]) return documentFolder;
      if (romfs_image_complete(bundledImage)) return bundledImage;
@@ -109,7 +112,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
      return nil;
  }
  
-@@ -92,7 +137,14 @@
+@@ -95,7 +139,14 @@
      if (getenv("DM_AOC_DIR")) return;
      NSFileManager *fm = NSFileManager.defaultManager;
      NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
@@ -125,7 +128,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
          BOOL dir = NO;
          if (![fm fileExistsAtPath:d isDirectory:&dir] || !dir) continue;
          setenv("DM_AOC_DIR", d.fileSystemRepresentation, 0);
-@@ -105,9 +157,207 @@
+@@ -108,9 +159,207 @@
  // Why a slim build found no usable game files: the verdict on Documents/romfs.img (the first of romfs_document_images), in the log and for the screen (front_ios_boot_message). NULL when the build has no romfs.id
  static char g_boot_message[640];
  const char *front_ios_boot_message(void) { return g_boot_message[0] ? g_boot_message : NULL; }
@@ -333,7 +336,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
  
  // Why this device cannot run the games: its GPU has no BC texture formats, which the games' textures use and the host does not decompress (dm/gfx/tex/README.md; the A16 and older,
  // GitHub issue #704), so the screen says so instead of Metal aborting at the game's first BC texture. NULL on a supported device. Called by startGame (front_ios.m) once the launcher has set
-@@ -127,7 +377,8 @@
+@@ -130,7 +379,8 @@
      int rc = romfs_id_check([NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"romfs.id"].fileSystemRepresentation,
                              (romfs_document_images(doc).firstObject ?: [doc stringByAppendingPathComponent:@"romfs.img"]).fileSystemRepresentation, &want, &got);
      if (rc == ROMFS_ID_OK || rc == ROMFS_ID_NONE) return;
@@ -343,7 +346,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
      fprintf(stderr, "[RED] boot: %s\n", g_boot_message);
  }
  
-@@ -142,7 +393,9 @@
+@@ -145,7 +395,9 @@
          variantText = [NSString stringWithContentsOfFile:variantEnv encoding:NSUTF8StringEncoding error:nil];
          BOOL directory = NO;
          if (!variantText.length || ![fm fileExistsAtPath:variantRom isDirectory:&directory] || !directory) {
@@ -354,7 +357,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
              fprintf(stderr, "[RED] boot: %s\n", g_boot_message);
              return false;
          }
-@@ -161,7 +414,17 @@
+@@ -166,7 +418,17 @@
      NSDictionary *settings_file = settings_data ? [NSJSONSerialization JSONObjectWithData:settings_data options:0 error:nil] : nil;
      for (NSDictionary *row in settings_file[@"settings"]) if ([row[@"env"] isKindOfClass:NSString.class]) [launcher_keys addObject:row[@"env"]];
  #endif
@@ -373,7 +376,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
          BOOL required = [ef isEqualToString:variantEnv];
          NSString *txt = required ? variantText : [NSString stringWithContentsOfFile:ef encoding:NSUTF8StringEncoding error:nil];
          for (NSString *raw in [txt componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
-@@ -197,14 +460,36 @@
+@@ -202,14 +464,36 @@
      return true;
  }
  
@@ -412,7 +415,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
          NSURL *u = [NSURL fileURLWithPath:[doc stringByAppendingPathComponent:d]]; NSError *e = nil;
          if ([fm fileExistsAtPath:u.path] && ![u setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:&e]) fprintf(stderr, "boot: %s could not be excluded from backup: %s\n", d.UTF8String, e.localizedDescription.UTF8String);
      }
-@@ -232,10 +517,48 @@
+@@ -237,10 +521,48 @@
      NSString *lang = [NSBundle.mainBundle objectForInfoDictionaryKey:@"DMLanguage"];
      if (!getenv("DM_LANG") && [lang isKindOfClass:NSString.class] && lang.length) setenv("DM_LANG", lang.UTF8String, 0);
      fprintf(stderr, "boot: game language %s\n", getenv("DM_LANG") ?: "en-US");
@@ -462,7 +465,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
      setenv("DM_ALBUM_DIR", [doc stringByAppendingPathComponent:@"album"].fileSystemRepresentation, 0);   // local album screenshots (hle_album.c), visible in Files; created lazily on first save
      setenv("DM_SDCARD", [doc stringByAppendingPathComponent:@"sdmc"].fileSystemRepresentation, 0);   // SD card (hle_fs.c MountSdCard), visible in Files; created lazily on first mount
      setenv("DM_SYSTEM_DIR", [doc stringByAppendingPathComponent:@"system"].fileSystemRepresentation, 0);
-@@ -246,6 +569,12 @@
+@@ -251,6 +573,12 @@
      if ([fm fileExistsAtPath:pso]) setenv("DM_PSO_BUNDLE", pso.fileSystemRepresentation, 0);
      chdir(doc.fileSystemRepresentation);
      g_argv[0] = strdup("dmhost"); g_argv[1] = strdup(dm.fileSystemRepresentation); g_argc = 2;
@@ -475,7 +478,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
      dm_host_preload_start(g_argc, g_argv);   // Module tables / relocation / takeover run early in the background, in parallel with UIKit startup (and the launcher: the settings it sets are read when the game starts)
      return 1;
  }
-@@ -258,6 +587,11 @@
+@@ -263,6 +591,11 @@
  static NSString *program_env(void) {
      NSFileManager *fm = NSFileManager.defaultManager;
      NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0], *res = NSBundle.mainBundle.resourcePath;
@@ -487,7 +490,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
      NSString *dmdir = [res stringByAppendingPathComponent:@"dm"], *msl = [res stringByAppendingPathComponent:@"msl"], *prog = nil;
      NSString *plist = [NSString stringWithContentsOfFile:[dmdir stringByAppendingPathComponent:@"programs.txt"] encoding:NSUTF8StringEncoding error:nil];
      if (plist) {
-@@ -313,6 +647,20 @@
+@@ -318,6 +651,20 @@
      if (!romfs) return nil;
      fprintf(stderr, "boot: game files %s\n", romfs.fileSystemRepresentation);
      setenv("DM_ROMFS", romfs.fileSystemRepresentation, 0);
@@ -508,7 +511,7 @@ diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
      // The RomFS of the application's other programs (scripts/pack_nup.py, a Switch 2 Edition's Switch 1 program), which the game mounts by program index (hle_fs.c): in the app beside its
      // RomFS, also when that RomFS is Documents/romfs.img
      NSString *sib = [(prog ? [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:prog] : NSBundle.mainBundle.resourcePath) stringByAppendingPathComponent:@"romfs_programs"];
-@@ -332,11 +680,19 @@
+@@ -337,11 +684,19 @@
      fprintf(stderr, "boot: dm_main returned %d\n", rc);
      return NULL;
  }

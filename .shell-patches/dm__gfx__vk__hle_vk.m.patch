@@ -1,7 +1,7 @@
 diff --git a/dm/gfx/vk/hle_vk.m b/dm/gfx/vk/hle_vk.m
 --- a/dm/gfx/vk/hle_vk.m
 +++ b/dm/gfx/vk/hle_vk.m
-@@ -214,6 +214,8 @@
+@@ -238,6 +238,8 @@
  static int is_arg(char k) { return k && strchr("UBTS", k); }
  static shinfo *g_sh; static int g_nsh;
  static id<MTLLibrary> g_lib;
@@ -10,7 +10,7 @@ diff --git a/dm/gfx/vk/hle_vk.m b/dm/gfx/vk/hle_vk.m
  static int sh_cmp(const void *a, const void *b) { return memcmp(((const shinfo *)a)->key, ((const shinfo *)b)->key, 16); }
  static int sh_number(const char **p, unsigned *out) {
      if (**p < '0' || **p > '9') return 0;
-@@ -317,11 +319,48 @@
+@@ -375,11 +377,48 @@
      if (!f) { LOG("[vk] [RED] cannot open %s (run dm/gfx/tools/vk_shaders.py first)", p); return; }
      sh_read_table(f); fclose(f);
      snprintf(p, sizeof p, "%s/vk/vk_shaders.metallib", d);
@@ -62,7 +62,7 @@ diff --git a/dm/gfx/vk/hle_vk.m b/dm/gfx/vk/hle_vk.m
  
  static id<MTLCounterSet> g_ts_set;
  static id<MTLBuffer> g_ts_scratch;
-@@ -1487,14 +1526,12 @@
+@@ -1582,14 +1621,12 @@
      int capturing = sh_capture(m->key, ci->pCode, ci->codeSize);
      m->si = sh_find(m->key);
      @autoreleasepool {
@@ -79,7 +79,7 @@ diff --git a/dm/gfx/vk/hle_vk.m b/dm/gfx/vk/hle_vk.m
          m->rt = rt_shader_get(m->key, ci->pCode, ci->codeSize, rterr);
          if (m->rt) {
              m->si = &m->rt->entries[0].info;
-@@ -1505,7 +1542,11 @@
+@@ -1600,7 +1637,11 @@
      }
      if (!m->fn && !(m->si && (m->si->geom_vp || m->si->entry[0] || m->si->tess_domain))) {
          if (rterr[0]) LOG("[vk] [RED] shader %s (%zu bytes of SPIR-V) is not in the library (runtime compile failed: %s)", m->key, ci->codeSize, rterr);
@@ -92,7 +92,7 @@ diff --git a/dm/gfx/vk/hle_vk.m b/dm/gfx/vk/hle_vk.m
      } else OLOG("CreateShaderModule %s", m->key);
      *out = m; return VK_SUCCESS;
  }
-@@ -1718,7 +1759,7 @@
+@@ -1820,7 +1861,7 @@
                      variant = [g_lib newFunctionWithName:[NSString stringWithFormat:@"vk_%s_d", si->metal]];
                  else if (dual && fn) {   // pipelines may be built on several threads
                      static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; pthread_mutex_lock(&mu);

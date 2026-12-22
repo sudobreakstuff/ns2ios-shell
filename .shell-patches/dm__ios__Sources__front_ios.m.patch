@@ -82,7 +82,7 @@ diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
          }
      }
      front_hud_env();   // apply the Play selection before the device check and game view (GitHub issue #840)
-@@ -224,6 +268,9 @@
+@@ -214,6 +258,9 @@
      tv_attach();   // a TV connected while the launcher showed
      const char *mute = getenv("DM_AUDIO_MUTE");
      if (mute) dm_audio_mute_set(atoi(mute) != 0);
@@ -92,7 +92,7 @@ diff --git a/dm/ios/Sources/front_ios.m b/dm/ios/Sources/front_ios.m
      front_ios_boot();
  }
  - (void)viewDidLayoutSubviews {
-@@ -266,12 +313,17 @@
+@@ -256,12 +303,17 @@
  - (void)viewDidAppear:(BOOL)a {
      [super viewDidAppear:a];
      if (!front_ios_boot_ok() && front_ios_boot_message() && !self.presentedViewController) {   // a slim build whose game file image is missing or another version (main.m)

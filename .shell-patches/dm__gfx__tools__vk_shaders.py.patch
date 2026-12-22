@@ -1,7 +1,7 @@
 diff --git a/dm/gfx/tools/vk_shaders.py b/dm/gfx/tools/vk_shaders.py
 --- a/dm/gfx/tools/vk_shaders.py
 +++ b/dm/gfx/tools/vk_shaders.py
-@@ -245,6 +245,9 @@
+@@ -264,6 +264,9 @@
      if not add: return words
      return words[:at] + [w for t, s in add.items() for w in ((4 << 16) | OP_DECORATE, t, DEC_ARRAY_STRIDE, s)] + words[at:]
  
@@ -9,9 +9,9 @@ diff --git a/dm/gfx/tools/vk_shaders.py b/dm/gfx/tools/vk_shaders.py
 +# stdin waits forever on an inherited pipe (one shader in Super Mario Galaxy's 3,089 hung the whole translation for
 +# 20 minutes at 0.05 s of CPU time, and looked like a slow translator rather than a deadlock)
  def unsigned_bone_indices(words):
-     """Repair RenderDragon's R16_UINT bone input, preserving signed values/arithmetic after each load.
+     """Repair RenderDragon's unsigned integer vertex inputs, preserving signed values/arithmetic after each load.
  
-@@ -549,11 +552,11 @@
+@@ -658,11 +661,11 @@
          # SPIRV-Cross can still emit globals used by dead entry functions (for example a fragment
          # output sharing a location with a vertex output). Prune those functions and globals first.
          r = subprocess.run([opt, '--eliminate-dead-functions', '--eliminate-dead-variables', src_spv, '-o', src_spv],
@@ -25,8 +25,8 @@ diff --git a/dm/gfx/tools/vk_shaders.py b/dm/gfx/tools/vk_shaders.py
      eps = refl.get('entryPoints', [])
      if len(eps) != 1: red(f'{path}: entry points {eps} are not exactly one')
      stage = eps[0]['mode']
-@@ -657,7 +660,7 @@
-     if stage in ('vert', 'tese'): cmd.append('--flip-vert-y')
+@@ -782,7 +785,7 @@
+     if stage in ('vert', 'tese', 'geom'): cmd.append('--flip-vert-y')
      if stage == 'tesc': cmd.append('--msl-multi-patch-workgroup')
      if stage == 'tese': cmd.append('--msl-raw-buffer-tese-input')
 -    r = subprocess.run(cmd, capture_output=True, text=True)
@@ -34,7 +34,7 @@ diff --git a/dm/gfx/tools/vk_shaders.py b/dm/gfx/tools/vk_shaders.py
      if r.returncode: red(f'{path}: spirv-cross failed: {r.stderr.strip()[:300]}')
      # The reflection lists every declared resource; the Metal entry point only takes the ones the shader uses (Hades' ShadowMap.frag declares a buffer it never reads,
      # which the game's own pipeline layout leaves out): keep the rows whose slot is an argument of the entry point, so the host only binds, and only reports, real ones
-@@ -787,7 +790,9 @@
+@@ -948,7 +951,9 @@
      def comp(m):
          a = m[:-6] + f'.{sdk}.air'
          # -fwrapv: signed integer overflow wraps, as SPIR-V's integer arithmetic does; in MSL it is undefined and the compiler folds around it (dmsh_chain.py MAC_METAL)
@@ -45,7 +45,7 @@ diff --git a/dm/gfx/tools/vk_shaders.py b/dm/gfx/tools/vk_shaders.py
          if r.returncode: red(f'{m}: metal compile failed: {r.stderr.strip()[:400]}')
          return a
      with cf.ThreadPoolExecutor(os.cpu_count()) as ex: airs = list(ex.map(comp, msls))
-@@ -800,6 +805,10 @@
+@@ -961,6 +966,10 @@
  def main():
      a = sys.argv[1:]
      ios = None
@@ -56,7 +56,7 @@ diff --git a/dm/gfx/tools/vk_shaders.py b/dm/gfx/tools/vk_shaders.py
      if '--ios' in a: i = a.index('--ios'); ios = a[i + 1]; del a[i:i + 2]
      if len(a) < 2: sys.exit('usage: vk_shaders.py <SPIR-V dir | NSO>... <out dir> [--ios <dir>]')
      roots, out = a[:-1], a[-1]
-@@ -824,7 +833,7 @@
+@@ -988,7 +997,7 @@
          viewport_suffixes = {f'_vp{v[0].split(":")[1]}.metal' for v in seen.values() if v[0].startswith('geomvp:')}
          msls = [m for v in seen.values() for m in v[2] if '_vp' not in os.path.basename(m) or any(m.endswith(s) for s in viewport_suffixes)]
          tsv = ['# Vulkan shaders (dm/gfx/tools/vk_shaders.py): key = sha256(SPIR-V)[:16], Metal function vk_<key>; stage vert/frag/comp:x,y,z/geomvp:location; resource kinds u/b/t/s/c/p and argument-buffer U/B/T/S/o/q',
@@ -64,9 +64,9 @@ diff --git a/dm/gfx/tools/vk_shaders.py b/dm/gfx/tools/vk_shaders.py
 +               '# spirv-cross ' + ' '.join((lambda r: r.stdout + r.stderr)(subprocess.run([SPIRV_CROSS, '--revision'], capture_output=True, text=True, stdin=subprocess.DEVNULL)).split())]
          tsv += [f'{key}\t{stage}\t{" ".join(res)}\t{src}' + (f'\t{entry}\t{metal_key}' if entry else '')
                  for (key, _, entry), (stage, res, _, src, metal_key) in sorted(seen.items())]
-         dirs = [(os.path.join(out, 'vk'), 'macosx', [MAC_MIN_FLAG])]   # the Mac host's minimum macOS, as the NVN chain's libraries (dmsh_chain.py MAC_MIN)
-@@ -832,8 +841,13 @@
-         # no NaN / Inf, which would let it drop the NaN handling of the precise:: functions above
+         # Compile both macOS and iOS libraries with -fmetal-math-mode=relaxed (matching dmsh_chain.py mac_metal(), dm/ios/tools/ios_metal.py, and hle_vk.m runtime MTLMathModeRelaxed):
+@@ -996,8 +1005,13 @@
+         dirs = [(os.path.join(out, 'vk'), 'macosx', [MAC_MIN_FLAG, '-fmetal-math-mode=relaxed'])]
          if ios: dirs.append((os.path.join(ios, 'vk'), 'iphoneos', list(IOS_FLAGS)))
          for d, sdk, extra in dirs:
 -            lib = metallib(msls, d, sdk, extra)

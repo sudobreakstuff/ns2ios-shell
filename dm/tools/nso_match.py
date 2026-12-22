@@ -22,6 +22,7 @@ It returns the operands for the stub or raises MatchError before any site is wri
 No fuzzy matching or guessed function boundaries; every locator finds exactly one place
 with its assumptions checked, or none.
 """
+import bisect
 import hashlib
 import json
 import struct
@@ -67,6 +68,30 @@ def _relative(w):
 
 def _pc_relative(w):
     return _relative(w) or w & 0x1f000000 == 0x10000000 or w & 0x3b000000 == 0x18000000
+
+
+def locator_searches(module):
+    """Return a function bounds lookup and an aligned instruction search for this module's text."""
+    img, text_end = module.image, module.text_end
+    starts = sorted(module.functions)
+    ends = [module.functions[s] for s in starts]
+
+    def fn_of(addr):
+        i = bisect.bisect_right(starts, addr) - 1
+        if i >= 0 and starts[i] <= addr < ends[i]:
+            return starts[i], ends[i]
+        return None
+
+    def scan_words(pat_words):
+        pat = struct.pack('<' + 'I' * len(pat_words), *pat_words)
+        hits, pos = [], img.find(pat, 0, text_end)
+        while pos >= 0:
+            if pos % 4 == 0:
+                hits.append(pos)
+            pos = img.find(pat, pos + 1, text_end)
+        return hits
+
+    return fn_of, scan_words
 
 
 class Image:
@@ -253,14 +278,15 @@ class Image:
             raise MatchError(f'callee at {start:#x} does not match')
         return start
 
-    def _apply_cuts(self, start, raw_cuts, *, fps_60=False):
-        targets = Function(self, start, []).branch_targets() if fps_60 and any(len(bytes.fromhex(old)) > 4 for _, old, _, _ in raw_cuts) else set()
+    def _apply_cuts(self, start, raw_cuts, *, fps_60=False, check_interior=False):
+        targets = (Function(self, start, []).branch_targets()
+                   if (fps_60 or check_interior) and any(len(bytes.fromhex(old)) > 4 for _, old, _, _ in raw_cuts) else set())
         cuts = []
         for delta, old, new, reason in raw_cuts:
             off = start + delta
             ob = bytes.fromhex(old)
             if targets & set(range(off + 4, off + len(ob), 4)):
-                raise MatchError(f'branch targets interior of fps_60 cut at {off:#x}')
+                raise MatchError(f'branch targets interior of {"fps_60 " if fps_60 else ""}cut at {off:#x}')
             if self.image[off:off + len(ob)] != ob: raise MatchError(f'original bytes differ at {off:#x}')
             cuts.append((off, old, new, reason + ' [function match]'))
         return cuts
@@ -287,7 +313,7 @@ class Image:
                     _validate_cuts(raw_cuts, self.functions[start] - start, position_independent=fps_60)
                 except ValueError as e:
                     raise MatchError(str(e)) from e
-                cuts.extend(self._apply_cuts(start, raw_cuts, fps_60=fps_60))
+                cuts.extend(self._apply_cuts(start, raw_cuts, fps_60=fps_60, check_interior=True))
             return cuts
         elif 'calls' in rule:
             start, calls = _locate_callers(self, rule['calls'])
@@ -302,7 +328,7 @@ class Image:
             if 'check' in rule:
                 rule['check'](self, start)
             raw_cuts = rule['cuts']
-        return self._apply_cuts(start, raw_cuts, fps_60=fps_60)
+        return self._apply_cuts(start, raw_cuts, fps_60=fps_60, check_interior='calls' in rule)
 
     def match_patch(self, rule):
         """The cuts of a rule of one or several functions: every function must match exactly once, at distinct places, or there are none.
@@ -382,8 +408,8 @@ def validate_stub(rule):
     """
     if 'locate' in rule:
         required = {'name', 'locate', 'stub', 'reviewed'}
-        if not required <= rule.keys() <= required | {'others', 'anchor'}:
-            raise ValueError('an image-anchored stub rule needs name, locate, stub and reviewed (and may name anchor or others)')
+        if not required <= rule.keys() <= required | {'others', 'anchor', 'scratch'}:
+            raise ValueError('an image-anchored stub rule needs name, locate, stub and reviewed (and may name anchor, others or scratch)')
         if not isinstance(rule['reviewed'], (list, tuple)) or not rule['reviewed']:
             raise ValueError('an image-anchored stub rule lists what locate returned on the reviewed builds')
         if not rule['name']: raise ValueError('an image-anchored stub rule needs a name')
@@ -391,6 +417,8 @@ def validate_stub(rule):
             raise ValueError('an image-anchored stub rule\'s locate and stub must be functions')
         if 'anchor' in rule and (not isinstance(rule['anchor'], str) or not rule['anchor']):
             raise ValueError('an image-anchored stub rule anchor must be a non-empty string')
+        if 'scratch' in rule and (isinstance(rule['scratch'], bool) or not isinstance(rule['scratch'], int) or not 0 < rule['scratch'] <= 0x3f00):
+            raise ValueError('an image-anchored stub rule scratch must be an integer in 1..0x3f00')
         if 'others' in rule:
             labels = rule['others']
             if (not isinstance(labels, (list, tuple)) or not labels or len(set(labels)) != len(labels)

@@ -1,5 +1,5 @@
 // iOS App entry: set the environment (game files, saves, shader libraries), write the host log to Documents/log.txt, create the window (front_ios.m), then run the host's dm_main on a big-stack thread.
-// The game files (RomFS) ship inside the App at <App>/romfs; Documents/romfs.img (one image, scripts/push_romfs.sh; its name in any letter case) or a Documents/romfs folder is also accepted (lets you swap them without reinstalling). The DLC folder aoc/ likewise: Documents/aoc, else <App>/aoc.
+// The game files (RomFS) ship inside the App at <App>/romfs; Documents/romfs.img (one image, scripts/push_romfs.sh; its name in any letter case, any *.img for a build with romfs.id) or a Documents/romfs folder is also accepted (lets you swap them without reinstalling). The DLC folder aoc/ likewise: Documents/aoc, else <App>/aoc.
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
 #import <dlfcn.h>
@@ -70,22 +70,24 @@ static int romfs_image_rank(NSString *path, NSString *doc) {
     return [path.lastPathComponent isEqualToString:@"romfs.img"] ? 0 : 1;
 }
 // The images in Documents: romfs.img in any letter case, romfs.img itself first. The NSP script writes the image as RomFS.img (extract/<version>/RomFS.img) and the Mac's
-// file system ignores letter case, but iOS's does not: a copy made through Finder or the Files app keeps the source's name, which an exact lookup of romfs.img never finds
+// file system ignores letter case, but iOS's does not: a copy made through Finder or the Files app keeps the source's name, which an exact lookup of romfs.img never finds.
+// A build with romfs.id takes any *.img (a player may name it after the game, DarkSoulsRemastered.img): the identity picks the right one, so a stray image is skipped, not used
 // One level down counts too: a separate-data package leaves the image and its msl folder together in <ipa>_data, and the player copies that
 // folder into Documents as a whole rather than opening it (the packer says so, and the two-copies way still works for those who prefer it)
 static NSArray<NSString *> *romfs_document_images(NSString *doc) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<NSString *> *imgs = [NSMutableArray array];
+    BOOL anyName = [NSFileManager.defaultManager fileExistsAtPath:[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"romfs.id"]];
     for (NSString *n in [fm contentsOfDirectoryAtPath:doc error:nil]) {
         NSString *p = [doc stringByAppendingPathComponent:n];
-        if ([n caseInsensitiveCompare:@"romfs.img"] == NSOrderedSame) { [imgs addObject:p]; continue; }
+        if ([n caseInsensitiveCompare:@"romfs.img"] == NSOrderedSame || (anyName && ![n hasPrefix:@"."] && [n.pathExtension caseInsensitiveCompare:@"img"] == NSOrderedSame)) { [imgs addObject:p]; continue; }
         if (romfs_not_a_data_folder(n)) continue;
         BOOL dir = NO;
         if (![fm fileExistsAtPath:p isDirectory:&dir] || !dir) continue;
         // No recursion: a data folder holds its image at its top, and walking a 300,000-file RomFS folder at boot is what this
         // used to cost when a folder copy was left behind
         for (NSString *m in [fm contentsOfDirectoryAtPath:p error:nil])
-            if ([m caseInsensitiveCompare:@"romfs.img"] == NSOrderedSame) { [imgs addObject:[p stringByAppendingPathComponent:m]]; break; }
+            if ([m caseInsensitiveCompare:@"romfs.img"] == NSOrderedSame || (anyName && ![m hasPrefix:@"."] && [m.pathExtension caseInsensitiveCompare:@"img"] == NSOrderedSame)) { [imgs addObject:[p stringByAppendingPathComponent:m]]; break; }
     }
     [imgs sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
         int ra = romfs_image_rank(a, doc), rb = romfs_image_rank(b, doc);
@@ -409,7 +411,9 @@ static bool boot_switches(NSString *doc, NSString *res) {
 #if DM_PLAYER_BUILD
     // Player-facing choices belong to the launcher, including saved choices.
     // Neither old diagnostic files nor bundled defaults may lock those rows.
-    NSMutableSet<NSString *> *launcher_keys = [NSMutableSet set];
+    // Dedicated iOS UI controls outside launcher.json are included too; DM_PAD_MAP has no iOS UI
+    // and remains configurable through Documents/env.txt.
+    NSMutableSet<NSString *> *launcher_keys = [NSMutableSet setWithArray:@[@"DM_USER", @"DM_LAN_PEERS", @"DM_SAVE_SYNC"]];
     NSData *settings_data = [NSData dataWithContentsOfFile:[res stringByAppendingPathComponent:@"dm/launcher.json"]];
     NSDictionary *settings_file = settings_data ? [NSJSONSerialization JSONObjectWithData:settings_data options:0 error:nil] : nil;
     for (NSDictionary *row in settings_file[@"settings"]) if ([row[@"env"] isKindOfClass:NSString.class]) [launcher_keys addObject:row[@"env"]];

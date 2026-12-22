@@ -8,6 +8,7 @@
 #   · loose source files: *.vert / *.frag, and *.glsl, whose name says nothing of its stage (Mega Man Legacy Collection's shaders/nx/*.glsl, read and compiled as they are).
 #     libGDX's *.vs / *.fs are read where the directory has a complete source of each stage (Slay the Spire).
 #   · GameMaker's Switch data files (game.win): the GLSL ES source pair stored in each SHDR record.
+#   · Pixelbite CRAB v1 archives (*.bar): uncompressed .vsh / .fsh / .vert / .frag / .glsl members indexed by a trailing CAOE directory.
 # Per shader:
 #   · key = sha256(the source text up to its first NUL)[:16] (hex), as the host hashes the strings glShaderSource gets; the Metal function is gl_<key>_v or gl_<key>_f;
 #   · the stage: a capture's extension, an archive file's _vp / _fp; a string in main or a .glsl file says nothing of its stage, so it is translated as each stage that compiles (one of
@@ -34,6 +35,7 @@ import concurrent.futures as cf, hashlib, json, os, re, struct, subprocess, sys,
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../tools'))
 from romfs import mmap, os, open
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import crab
 import mvgl
 from dmsh_chain import SPIRV_CROSS, MAC_MIN_FLAG   # the in-repo spirv-cross build the NVN chain uses too (spirv_cross_bin)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../ios/tools')); from ios_metal import IOS_FLAGS   # the iPhone's deployment target and math mode
@@ -124,6 +126,19 @@ def gamemaker_sources(path):
                     if is_standalone_glsl(source): yield source, stage, i
 
 
+CRAB_STAGES = {'.vsh': 'vert', '.fsh': 'frag', '.vert': 'vert', '.frag': 'frag', '.glsl': None}
+
+
+def crab_sources(path):
+    """Yield standalone GLSL sources stored in a Pixelbite CRAB v1 (.bar) archive."""
+    with open(path, 'rb') as f:
+        if f.read(8) != crab.HEADER: return
+        for name, data in crab.entries(f, tuple(CRAB_STAGES)):
+            source = text_of(data)
+            if not is_standalone_glsl(source): continue
+            yield source, CRAB_STAGES[os.path.splitext(name)[1].lower()], name
+
+
 def sources(roots):
     """(source bytes, stage or None, where) for every shader in the input paths"""
     for r in roots:
@@ -147,6 +162,8 @@ def sources(roots):
                         yield text_of(a.read(nm)), st, f'/{rel}:{nm}'
                 elif low == 'game.win':
                     for source, stage, i in gamemaker_sources(p): yield source, stage, f'/{rel}:SHDR#{i}'
+                elif low.endswith('.bar'):
+                    for source, stage, nm in crab_sources(p): yield source, stage, f'/{rel}:{nm}'
                 elif low.endswith(('.vert', '.frag', '.glsl')):
                     with open(p, 'rb') as f: source = text_of(f.read())
                     ext = low.rsplit('.', 1)[1]
@@ -751,7 +768,7 @@ def translate(src, stage, key, tmp):
     m = open(msl).read()
     # Varyings by name: the out struct of a vertex shader and the in struct of a fragment shader (stage_in members of a vertex shader are [[attribute(n)]])
     m = re.sub(r'(\b(\w+)\s+\[\[)user\(locn\d+\)', lambda x: f'{x.group(1)}user({renamed.get(x.group(2), x.group(2))})', m)
-    m = re.sub(r'\bfast::(min|max|clamp)\(', r'precise::\1(', m)   # a NaN operand gives the other one, as on the Switch's GPU (vk_shaders.py PRECISE)
+    m = re.sub(r'\bfast::(min|max|clamp|normalize)\(', r'precise::\1(', m)   # NaN and subnormal/underflow semantics matching the Switch GPU (vk_shaders.py PRECISE)
     # GL accepts a depth-writing fragment shader with no depth attachment. In Metal the
     # output has to be absent from the pipeline interface, even when the shader computes it.
     depth = stage == 'frag' and DEPTH_OUTPUT.search(m)
@@ -839,7 +856,7 @@ def capture_shader(stage, path, out):
         if isinstance(result, str):
             red(f'{key}.{stage}: {result}')
         msl, fields = result
-        metallib([msl], out, 'macosx', [MAC_MIN_FLAG])
+        metallib([msl], out, 'macosx', [MAC_MIN_FLAG, '-fmetal-math-mode=relaxed'])
         with open(os.path.join(out, 'gl_shaders.tsv'), 'w') as f:
             f.write(TABLE_ABI + '\n' + '\t'.join((key, stage, ' '.join(fields))) + '\n')
 
@@ -901,8 +918,8 @@ def main():
             tsv.append('# ' + ' '.join(subprocess.run(['glslangValidator', '--version'], capture_output=True, text=True).stdout.split()[:3]) + '; spirv-cross '
                        + ' '.join((spirv.stdout + spirv.stderr).split()))
         tsv += [f'{k[0]}\t{v[0]}\t{" ".join(v[1])}\t{v[3]}' for k, v in sorted(seen.items())]
-        dirs = [(os.path.join(out, 'gl'), 'macosx', [MAC_MIN_FLAG])]   # the Mac host's minimum macOS, as the NVN chain's libraries (dmsh_chain.py MAC_MIN)
-        if ios: dirs.append((os.path.join(ios, 'gl'), 'iphoneos', list(IOS_FLAGS)))   # relaxed as in vk_shaders.py and ios_metal.py: no NaN / Inf assumption on the iPhone's GPU compiler
+        dirs = [(os.path.join(out, 'gl'), 'macosx', [MAC_MIN_FLAG, '-fmetal-math-mode=relaxed'])]   # relaxed as in vk_shaders.py, dmsh_chain.py, and ios_metal.py: no NaN / Inf assumption
+        if ios: dirs.append((os.path.join(ios, 'gl'), 'iphoneos', list(IOS_FLAGS)))
         msls = [v[2] for v in seen.values()]
         if fixed:
             placeholder = os.path.join(tmp, 'empty.metal')

@@ -1,13 +1,12 @@
-# Xenoblade Chronicles X DE: changes to the game's own module, by NSO build ID.
+# Xenoblade Chronicles X DE: changes to the game's own module, located structurally.
 # Nintendo SDK changes belong to dm/tools/sdk_patches.py.
-import bisect
 import struct
 
 from loader_census import adrp
 from monolith_fps import locate_interval_setter
 from monolith_region import locate_compact_region_and_arena
 from nso_asm import ADRP, B, LDRX
-from nso_match import MatchError
+from nso_match import MatchError, locator_searches
 
 
 def _bl_target(w, pc):
@@ -32,24 +31,8 @@ def _adrp_add(img, pc):
 
 
 def _locate_camera_step(module):
-    img, text_end = module.image, module.text_end
-    starts = sorted(module.functions)
-    ends = [module.functions[s] for s in starts]
-
-    def fn_of(addr):
-        i = bisect.bisect_right(starts, addr) - 1
-        if i >= 0 and starts[i] <= addr < ends[i]:
-            return starts[i], ends[i]
-        return None
-
-    def scan_words(pat_words):
-        pat = struct.pack('<' + 'I' * len(pat_words), *pat_words)
-        hits, pos = [], img.find(pat, 0, text_end)
-        while pos >= 0:
-            if pos % 4 == 0:
-                hits.append(pos)
-            pos = img.find(pat, pos + 1, text_end)
-        return hits
+    img = module.image
+    fn_of, scan_words = locator_searches(module)
 
     # 1. clamped task step: unique 60 / interval -> scvtf -> fdiv s9 -> bl elapsed_sec -> fadd s1, s9, s9 -> fmov s2, #30.
     cs_sig = (0x52800789, 0x1ac80d28, 0x1e220108, 0xb9000fe8, 0x1e281809, 0xbd0013e9)
@@ -105,28 +88,16 @@ def _locate_camera_step(module):
     }
 
 
-CUTS = {
-    # Monolith's allocator directly reserves 60 GB, then a 4 GB + 128 KB
-    # first arena. Neither fits the iPhone layout. The SDK StandardAllocator
-    # gate cannot adapt these nn::os calls, and disabling virtual memory has
-    # no fallback: nninitStartup discards that setting's result.
-    # Keep the bump, subtraction and stored capacity consistent when reducing
-    # the first arena to 512 MB + 128 KB inside a 4 GB outer region.
-    # This is a platform-limit workaround; later-game allocation peaks remain
-    # open. All six cuts must apply together (the atomic matcher below).
-    '3f2425864cf226844511065f77aa3e36': [
-        (0x13f3cf0, 'e001c0d2', '2000c0d2', 'malloc address region: 60 GB to 4 GB'),
-        (0xbabe70, 'e98340b2', 'e9ff9fd2', 'first arena bump size, low part: mov x9,#0xffff'),
-        (0xbabe80, '4900a0f2', '4900a4f2', 'first arena bump size: 512 MB + 128 KB + 64 KB - 1'),
-        (0xbabf04, 'ea7b5fb2', 'ea8361b2', 'first arena subtraction, sign extension'),
-        (0xbabf0c, 'caffbff2', 'caffbbf2', 'first arena subtraction: -(512 MB + 128 KB)'),
-        (0xbabf1c, '2800c0f2', '4800a4f2', 'first arena stored capacity: 512 MB + 128 KB'),
-    ],
-}
-
-# Both complete functions and their callees match in base 1.0.0 and 1.0.1.
-# The base is static enrollment evidence, not another supported build row.
-# A forged 1.0.1 build ID takes this rule and rewrites byte-identically to CUTS.
+# Monolith's allocator directly reserves 60 GB (1.0.1 main+0x13f3cf0), then a
+# 4 GB + 128 KB first arena (main+0xbabe60). Neither fits the iPhone layout.
+# The SDK StandardAllocator gate cannot adapt these nn::os calls, and disabling
+# virtual memory has no fallback: nninitStartup discards that setting's result.
+# Keep the bump, subtraction and stored capacity consistent when reducing the
+# first arena to 512 MB + 128 KB inside a 4 GB outer region. This is a
+# platform-limit workaround; later-game allocation peaks remain open.
+# Both functions match structurally in base 1.0.0 and 1.0.1 (the base is static
+# enrollment evidence, not another supported build row) and rewrite 1.0.1
+# byte-identically to the former build-keyed cuts.
 MATCH_CUTS = {'main': [
     {'name': 'Monolith malloc region and first arena',
      'locate': locate_compact_region_and_arena},

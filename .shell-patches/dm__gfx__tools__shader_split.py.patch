@@ -1,7 +1,7 @@
 diff --git a/dm/gfx/tools/shader_split.py b/dm/gfx/tools/shader_split.py
 --- a/dm/gfx/tools/shader_split.py
 +++ b/dm/gfx/tools/shader_split.py
-@@ -95,7 +95,7 @@
+@@ -97,7 +97,7 @@
  #   Prefix the arguments with --json-paths to pass the RomFS, main and DLC path lists as JSON arrays, including paths that contain commas.
  #   Unity type trees need Unity's common string table, which is taken from the first main
  # Pair table: (vertex key, pixel key) of every BNSH variation (every Unity program); dmsh_build uses it to give vertex shaders the outputs their pixel shaders read but they do not write (see dmsh_build.py vs_pad)
@@ -10,7 +10,7 @@ diff --git a/dm/gfx/tools/shader_split.py b/dm/gfx/tools/shader_split.py
  from contextlib import ExitStack, suppress
  from multiprocessing.util import Finalize
  from typing import NoReturn
-@@ -118,6 +118,7 @@
+@@ -120,6 +120,7 @@
  
  STAGES = ['vs', 'hs', 'ds', 'gs', 'ps', 'cs']
  STAGE_NAME = {'vs': 'vertex', 'hs': 'hull', 'ds': 'domain', 'gs': 'geometry', 'ps': 'pixel', 'cs': 'compute', 'ts': 'task', 'ms': 'mesh', 'rt': 'raytracing'}   # shader_map.tsv column 3
@@ -18,7 +18,7 @@ diff --git a/dm/gfx/tools/shader_split.py b/dm/gfx/tools/shader_split.py
  
  def key_ctl(ctl):
      """The control bytes in the key: ctl_len of them, with the profile's shader_key_skip range as zeros (the host's keys_hash does the same). Batman: Arkham Knight's engine shares one control section
-@@ -4556,17 +4557,37 @@
+@@ -4996,17 +4997,37 @@
      if p is not None: _oodle_close(p)
      err.close()
  
@@ -61,7 +61,7 @@ diff --git a/dm/gfx/tools/shader_split.py b/dm/gfx/tools/shader_split.py
          _OODLE_FIN = Finalize(None, oodle_stop, exitpriority=0)
      p, err = _OODLE
      if p is None: return None, True
-@@ -4590,7 +4611,7 @@
+@@ -5030,7 +5051,7 @@
      return _OODLE[1].read().decode(errors='replace')
  
  def oodle_red(comp, n) -> NoReturn:
@@ -70,7 +70,7 @@ diff --git a/dm/gfx/tools/shader_split.py b/dm/gfx/tools/shader_split.py
  
  def oodle(comp, n, *, legacy_lzna=False):
      s, _ = oodle_ask(comp, n, legacy_lzna=legacy_lzna)
-@@ -5082,7 +5103,7 @@
+@@ -5522,7 +5543,7 @@
      # UE4 also stores Oodle records in {u64 raw size, u32 stored size, code} frames (Borderlands 3).
      # Its framing only nominates a candidate. Require room for an LSLG record before calling
      # the decoder: ordinary asset data in Dispatch resembles a frame that claims 217 raw bytes.
@@ -79,7 +79,7 @@ diff --git a/dm/gfx/tools/shader_split.py b/dm/gfx/tools/shader_split.py
          for m in uepak.OODLE_BLOCK.finditer(d):
              at = m.start()
              if at < 12: continue
-@@ -5406,6 +5427,15 @@
+@@ -5846,6 +5867,15 @@
      except ValueError as e:
          red(str(e))
  
@@ -95,7 +95,7 @@ diff --git a/dm/gfx/tools/shader_split.py b/dm/gfx/tools/shader_split.py
  def unzs_dict(d, did, where):
      """zstd frames that name dictionary did, decompressed with it from ZDICTS"""
      zstd = zstd_mod()
-@@ -5414,10 +5444,17 @@
+@@ -5854,10 +5884,17 @@
      return zstd.decompress(d, zstd_dict=_ZD[did])
  
  def unzs(path):

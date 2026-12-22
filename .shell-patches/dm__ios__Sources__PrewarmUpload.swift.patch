@@ -1,9 +1,9 @@
 diff --git a/dm/ios/Sources/PrewarmUpload.swift b/dm/ios/Sources/PrewarmUpload.swift
 --- a/dm/ios/Sources/PrewarmUpload.swift
 +++ b/dm/ios/Sources/PrewarmUpload.swift
-@@ -2,6 +2,35 @@
+@@ -1,6 +1,35 @@
+ import CryptoKit
  import Foundation
- import SwiftUI
  import zlib
 +
 +// MARK: - Which game's title ID the prewarm rows ask for
@@ -37,7 +37,7 @@ diff --git a/dm/ios/Sources/PrewarmUpload.swift b/dm/ios/Sources/PrewarmUpload.s
  
  private final class PrewarmUploadDelegate: NSObject, URLSessionTaskDelegate {
      func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-@@ -20,6 +49,10 @@
+@@ -19,6 +48,10 @@
      static let setting = "prewarm.upload"
      static let label = "Contribute prewarm lists automatically"
      static let detail = "Downloads the latest GitHub prewarm list and sends only added pso_user.tsv rows, the game title ID, and version to the nxnative inbox."
@@ -48,7 +48,7 @@ diff --git a/dm/ios/Sources/PrewarmUpload.swift b/dm/ios/Sources/PrewarmUpload.s
      static let filteredHeader = "# prewarm-filtered-v2"
      private static let receipt = "prewarm.uploadedDigest"
      private static let maxBytes = 32 * 1024 * 1024
-@@ -55,7 +88,7 @@
+@@ -54,7 +87,7 @@
                var url = URLComponents(string: endpoint), url.scheme == "https",
                url.host == "script.google.com", url.path.wholeMatch(of: #/\/macros\/s\/[A-Za-z0-9_-]+\/exec/#) != nil,
                url.user == nil, url.password == nil,
@@ -57,7 +57,7 @@ diff --git a/dm/ios/Sources/PrewarmUpload.swift b/dm/ios/Sources/PrewarmUpload.s
                title.wholeMatch(of: #/[0-9A-F]{16}/#) != nil,
                let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
                version.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,63}/#) != nil else { return nil }
-@@ -430,10 +463,13 @@
+@@ -414,10 +447,13 @@
      fileprivate static let session = URLSession(configuration: .ephemeral, delegate: PrewarmManifestDelegate(allowedHost: host), delegateQueue: nil)
  
      static var titleID: String? {
@@ -72,7 +72,7 @@ diff --git a/dm/ios/Sources/PrewarmUpload.swift b/dm/ios/Sources/PrewarmUpload.s
  
      static var sourceURL: URL? {
          guard let title = titleID else { return nil }
-@@ -451,10 +487,17 @@
+@@ -435,10 +471,17 @@
          if fm.fileExists(atPath: res.appendingPathComponent("dm/programs.txt").path)
              || fm.fileExists(atPath: res.appendingPathComponent("dm/programs.tsv").path) { return false }
          if fm.fileExists(atPath: res.appendingPathComponent("dm/c1_full.tsv").path) { return true }

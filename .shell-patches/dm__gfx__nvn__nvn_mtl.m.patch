@@ -52,17 +52,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
  // Texture slot table per stage: 0-127 the combined handles (nvnCommandBufferBindTexture), 128-255 the separate texture binds (NVN_SEPTEX_SLOT0, nvn_obj.h)
  #define NTEX 256
  // The NVN driver's constant segments c0 and c2 (byte offsets, slot counts) and the binding kinds of the shader reflection have one definition, which the shader build reads too (dmsh_build.py through dmsh_abi.py)
-@@ -392,6 +436,9 @@
-     "indirect-count multi-draw", "texture readback", "texture copy t2t", "diagnostics", "snapshot ring", "upload batches", "upload slot", "encode thread drain", "uniform copy worker", "old-queue command buffer"};
- static _Atomic uint64_t g_ws_n[WS_N], g_ws_blk[WS_N], g_ws_ns[WS_N];
- static int ws_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_WAITS"); v = e && atoi(e) > 0; } return v; }
-+// tex_dirty_upload's reading end: hle_nvn.c registers the textures and ft_poll marks them, and these two sites ask nvn_ft_written whether the
-+// CPU wrote one since. Both ends have to read the same switch, or the registration never gets consulted.
-+static int tex_dirty_upload_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_TEX_DIRTY_UPLOAD"); v = e ? atoi(e) != 0 : DM_GAME_TEX_DIRTY_UPLOAD; } return v; }
- static inline uint64_t ws_t0(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
- static inline void ws_put(int site, uint64_t t0, int blocked) {
-     atomic_fetch_add_explicit(&g_ws_n[site], 1, memory_order_relaxed);
-@@ -492,6 +539,11 @@
+@@ -504,6 +548,11 @@
  static id<MTLCommandBuffer> cl_cb(void) { id<MTLCommandBuffer> cb = [g_q commandBuffer]; res_name(cb, nil); return cb; }
  static NSHashTable *g_res_objects;
  static _Atomic unsigned g_image_heap_n, g_image_heap_comp_n, g_big_n, g_pair_n, g_sparse_n;   // g_big_n: large pools in chunks, whose buffers overlap (BIG_MIN); g_pair_n: storage pairs (pair_texture); g_sparse_n: sparse virtual pools whose runs alias physical pools and replaced run buffers
@@ -74,7 +64,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
  static inline MTL4VisibilityOptions resource_vis(void) { return MTL4VisibilityOptionDevice | (g_image_heap_n || g_big_n || g_pair_n || g_sparse_n ? MTL4VisibilityOptionResourceAlias : 0); }
  void mtl_sparse_alias_delta(int delta) {
      if (delta > 0) atomic_fetch_add(&g_sparse_n, (unsigned)delta);
-@@ -2035,17 +2087,22 @@
+@@ -2173,17 +2222,22 @@
  // (they measured on a 17 Pro Max a 512 MB render-target pool addressed 0 times in a run, with about 530 MB more device wired memory; a 4 GB A14 was ended by the system within seconds of launch because of it).
  // So a pool is not put into the residency set when created; it is put in, and the residency set committed on the spot, the first time the GPU gets its address through mtl_addr / mtl_gpu_addr -- these are the only two ways the GPU gets pool addresses,
  // and committing on the spot is earlier than any command buffer commit that uses it. CPU-side reads of pool contents through mtl_addr trigger it too (conservative, never misses). Caller holds g_mu
@@ -89,7 +79,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
 -// had 4,243 MB of shared buffers over its 1,507 MB pool and its command buffers failed out of memory on an M1 (issue #877). From 256 MB: Ocarina of Time's render
 -// targets live in virtual pools over one 305 MB physical pool, which the raw pool table no longer names (hle_nvn.c tex_bytes_elsewhere); one compute shader still binds a 200 KB
 -// storage buffer at an address in it every frame, and that lookup wired all 305 MB on the iPhone 17 (docs/reference/memory.md)
--enum { BIG_MIN = 256u << 20, BIG_S = 16u << 20, BIG_MAX = 32 };
+-enum { BIG_MIN = MTL_BIG_POOL_MIN, BIG_S = 16u << 20, BIG_MAX = 32 };
 +// pools' buffers do at shared pages; GPU addresses are not contiguous across them, so a lookup must say how far it reads. One that does not know (length 1: an indirect draw's index buffer, a raw storage
 +// address) gets BIG_WIN past its address, this fork's window (upstream answers it with one buffer of the whole pool instead: see pool_win for why the window stays here)
 +// S2Arm's shape, not its numbers (its gal_buf.m: WIN_LEN 4 MB over WIN_STEP 2 MB, and every host mapping over 4 MB windowed rather than pinned whole): a pool of
@@ -104,7 +94,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
  typedef struct { uintptr_t lo, hi, a, b; const void *mem; int *chunk, full, has_chunks; uint32_t flags; } big_pool;   // chunk: stride → g_pools index + 1; full: the whole pool's entry + 1; has_chunks: 1 while any stride chunk exists; flags: NVN memory pool flags (diagnostic)
  static big_pool g_big[BIG_MAX]; static int g_nbig;
  static _Atomic unsigned g_big_chunked_n;   // number of entries in g_big with !full && has_chunks (guards pre-pass promotion checks)
-@@ -2064,8 +2121,11 @@
+@@ -2202,8 +2256,11 @@
  static void big_promote(const void *mem, const char *why);
  static int big_can_drain_now(void);
  static id<MTLBuffer> pool_buf(uintptr_t a, uintptr_t b);   // a pool's zero-copy buffer over [a, b), made over writable pages (below)
@@ -118,8 +108,8 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
  static int pool_res_note(id<MTLBuffer> buf, char *out, size_t n) {
      if (!buf || !out || !n) return 0;
      out[0] = 0;
-@@ -2084,6 +2144,14 @@
-     pthread_mutex_unlock(&g_mu);
+@@ -2222,6 +2279,14 @@
+     os_unfair_lock_unlock(&g_mu);
      return found;
  }
 +static int big_by_mem(const void *mem) { for (int i = 0; i < g_nbig; i++) if (g_big[i].mem == mem) return i; return -1; }
@@ -130,10 +120,10 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
 +    if (hit >= 0) { int i = g_bidx[hit]; if (addr < g_big[i].hi) return i; }
 +    return -1;   // pools do not overlap
 +}
- // Ordinary pools prepare their zero-copy buffer outside g_mu. Sparse runs publish the range
- // first and make the buffer on demand, since the next map can replace it before a GPU lookup.
- typedef struct { const void *mem; uint64_t size; uintptr_t lo, hi, a, b; __strong id<MTLBuffer> buf; int sparse_run; uint32_t flags; } pool_new;
-@@ -2119,6 +2187,7 @@
+ // Every pool (ordinary, physical, and sparse virtual runs) publishes its range first and materializes its zero-copy MTLBuffer on first residency (pool_res / gmem_map -> pool_materialize).
+ // Ordinary pools that never enter the residency set (e.g., SHADER_CODE, unused, or texture-only pools) otherwise inflate currentAllocatedSize past recommendedMaxWorkingSetSize on 8 GB devices (issue #4212).
+ typedef struct { const void *mem; uint64_t size; uintptr_t lo, hi, a, b; int sparse_run; uint32_t flags; } pool_new;
+@@ -2257,6 +2322,7 @@
  }
  static void pool_res(int i) {
      pool_ent *p = &g_pools[i];
@@ -141,10 +131,10 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      if (p->res) return;
      pool_materialize(p);
      res_add(p->buf); res_commit(); p->res = 1; g_pool_res_n++;
-@@ -2132,9 +2201,9 @@
+@@ -2267,9 +2333,9 @@
  }
  static void pool_new_put(pool_new *n) {   // caller holds g_mu
-     if (!n->buf && n->size >= BIG_MIN && pool_chunks() && g_nbig < BIG_MAX) {
+     if (!n->sparse_run && n->size >= BIG_MIN && pool_chunks() && g_nbig < BIG_MAX) {
 -        int *ch = calloc(((n->b - n->a) >> 24) + 1, sizeof *ch); if (!ch) MDIE("pool chunk table");
 +        int *ch = calloc(((n->b - n->a) >> BIG_IDX) + 1, sizeof *ch); if (!ch) MDIE("pool chunk table");
          g_big[g_nbig++] = (big_pool){n->lo, n->hi, n->a, n->b, n->mem, ch, 0, 0, n->flags};
@@ -153,7 +143,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
          static int nl; if (nl++ < 8) MLOG("memory pool %p+%llu MB: in chunks, wired as far as lookups reach", n->mem, (unsigned long long)(n->size >> 20));
          return;
      }
-@@ -2157,7 +2226,7 @@
+@@ -2291,7 +2357,7 @@
      const pool_ent *e = &g_pools[i];
      if (!e->key) return;   // REACH_SPAN has no big_pool owner
      for (int k = 0; k < g_nbig; k++) { big_pool *b = &g_big[k]; if (b->mem != e->key) continue;
@@ -162,7 +152,16 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
          return; }
  }
  // Replaced pool-run ranges (mtl_pool_replace): sparse buffer-backed textures (tex_buffer / tex_linear) over the untouched part of a merged or split run must re-resolve onto the new
-@@ -2280,6 +2349,11 @@
+@@ -2374,7 +2440,7 @@
+         if (record_run && !noted) prun_note_locked(g_big[bg].lo, g_big[bg].hi, nil);
+         if (g_big[bg].has_chunks) atomic_fetch_sub_explicit(&g_big_chunked_n, 1, memory_order_relaxed);
+         bbuf_drop_range(g_big[bg].lo, g_big[bg].hi);
+-        free(g_big[bg].chunk); g_big[bg] = g_big[--g_nbig]; g_pidx_ok = 0; g_plast = -1; atomic_fetch_add(&g_pool_gen, 1); atomic_fetch_sub(&g_big_n, 1);
++        free(g_big[bg].chunk); g_big[bg] = g_big[--g_nbig]; g_pidx_ok = 0; g_bidx_ok = 0; g_plast = -1; atomic_fetch_add(&g_pool_gen, 1); atomic_fetch_sub(&g_big_n, 1);
+     }
+     if (removed_ord && ohi > olo) {
+         int still = 0;
+@@ -2428,6 +2494,11 @@
  // Address → pool: the last hit first, then a binary search over indices sorted by start address (pidx_sort above), and a full linear scan only when that fails (pools overlapping).
  // The Legend of Zelda: Breath of the Wild keeps about 1760 memory pools alive and every buffer binding of every draw looks one up; the old full scan took about 4% of the submit thread's samples (mtl_gpu_addr 222 / 6 s). Adding / removing pools invalidates the index, which is re-sorted when next used. Caller holds g_mu
  static int big_new(big_pool *b, uintptr_t lo, uintptr_t hi, uintptr_t end, int reach) {   // caller holds g_mu: a new entry for [lo, end) of the pool, looked up for addresses in [lo, hi)
@@ -173,8 +172,8 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
 +    t_valve_refused = 0;
      id<MTLBuffer> buf = pool_buf(lo, end);
      if (!buf) { MLOG("[RED] memory pool %p: the zero-copy buffer over %#lx..%#lx was refused", b->mem, (unsigned long)lo, (unsigned long)end); return -1; }
-     if (g_npool == g_cap) { g_cap = g_cap ? g_cap * 2 : 64; g_pools = realloc_or_die(g_pools, g_cap * sizeof *g_pools, "the memory pool table"); }
-@@ -2288,6 +2362,26 @@
+     if (g_npool < 0) MDIE("memory pool table underflow");
+@@ -2437,6 +2508,26 @@
      [g_keep addObject:buf];
      return g_npool - 1;
  }
@@ -201,7 +200,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
  static void big_take_chunks_locked(big_pool *b, NSMutableArray<id<MTLBuffer>> *gone) {   // caller holds g_mu: removes every non-whole chunk entry of b from g_pools and g_keep
      for (int i = 0; i < g_npool; i++) {
          if (g_pools[i].key != b->mem || g_pools[i].reach == REACH_WHOLE) continue;
-@@ -2305,12 +2399,15 @@
+@@ -2454,12 +2545,15 @@
          if (i < g_npool) big_moved(i);
          i--;
      }
@@ -221,33 +220,36 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      int n = big_new(b, b->a, b->b, b->b, REACH_WHOLE);
      if (n < 0) return -1;
      b->full = n + 1;
-@@ -2329,22 +2426,45 @@
- // The entry of a large pool for [addr, addr + len): the chunk of its stride, made or lengthened to reach as far as asked, or the whole pool for MTL_LEN_UNKNOWN; -1 past the pool's end.
+@@ -2478,6 +2572,7 @@
+ // The entry of a large pool for [addr, addr + len): the chunk of its stride, made or lengthened to reach as far as asked, or the whole pool for MTL_LEN_UNKNOWN (unless a live NVNbuffer in g_bbuf bounds it); -1 past the pool's end.
  // When promote_mem is non-NULL and draining is safe right now, signals -2 with *promote_mem = b->mem so the caller can drain and free prior chunks before allocating the whole-pool buffer.
- static int big_lookup(big_pool *b, uint64_t addr, uint64_t len, const char *why, const void **promote_mem) {
+ static int big_lookup(big_pool *b, uint64_t addr, uint64_t len, const char *why, const void **promote_mem, uintptr_t *pc_lo, uintptr_t *pc_hi, int *pc_reach) {
 +    uint64_t win = 0;
      if (len == MTL_LEN_UNKNOWN) {
-+        // This fork windows a lookup of unknown length instead of promoting the pool: BIG_WIN past the address, one stride at a time
-+        // (pool_win), so a 5 GB pool is never pinned whole on an iPhone. DM_NVN_POOL_PROMOTE=1 asks for upstream's whole-pool answer.
-+        if (pool_promote_unknown()) {
-+            if (addr >= b->hi) return -1;
-+            if (b->full) return b->full - 1;
-+            if (promote_mem && b->has_chunks && big_can_drain_now()) { *promote_mem = b->mem; return -2; }
-+            return big_full(b, why);
-+        }
          if (addr >= b->hi) return -1;
--        if (b->full) return b->full - 1;
+         if (b->full) return b->full - 1;
+@@ -2492,19 +2587,41 @@
+             }
+             return n;
+         }
 -        if (promote_mem && b->has_chunks && big_can_drain_now()) { *promote_mem = b->mem; return -2; }
 -        return big_full_locked(b, why);
 -    }
 -    uint64_t span = len ? len : 1;
 -    if (span > UINT64_MAX - addr || addr + span > b->hi) return -1;
++        // This fork windows a lookup of unknown length instead of promoting the pool: BIG_WIN past the address, one stride at a time
++        // (pool_win), so a 5 GB pool is never pinned whole on an iPhone. DM_NVN_POOL_PROMOTE=1 asks for upstream's whole-pool answer.
++        if (pool_promote_unknown()) {
++            if (promote_mem && b->has_chunks && big_can_drain_now()) { *promote_mem = b->mem; return -2; }
++            return big_full_locked(b, why);
++        }
 +        win = pool_win();
 +    }
 +    uint64_t span = win ? win : (len ? len : 1);
-+    if (!win) win = pool_win();   // the reuse window below, for a known length too
-+
-+    if (!win && (span > UINT64_MAX - addr || addr + span > b->hi)) return -1;
++    if (!win) {
++        if (span > UINT64_MAX - addr || addr + span > b->hi) return -1;
++        win = pool_win();   // the reuse window below, for a known length too
++    }
      if (b->full) return b->full - 1;
 -    uintptr_t k = (addr - b->a) >> 24, lo = b->a + (k << 24);
 -    uintptr_t end = (addr + span + BIG_S - 1) & ~(uintptr_t)(BIG_S - 1); end += BIG_S; if (end > b->b || end < lo) end = b->b;
@@ -277,7 +279,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
          id<MTLBuffer> old_buf = g_pools[i].buf;
          [g_keep removeObject:old_buf]; if (g_pools[i].res) g_pool_res_n--;
          if (old_buf) {
-@@ -2542,7 +2662,7 @@
+@@ -2720,7 +2837,7 @@
  // asked about every texture's storage and made a chunk of 80 MB and more for each stride (then 64 MB past the address), or lengthened its chunk to that, 77 of them, 6.7 GB counted
  // by Metal, in Ocarina of Time's first area load. Caller holds g_mu
  static int pool_peek(uint64_t addr) {
@@ -286,7 +288,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      return pool_held_base(addr, 1);
  }
  // Bytes of [lo, hi) covered by resident (wired) pool buffers; creates no chunks. Caller holds g_mu.
-@@ -2552,8 +2672,8 @@
+@@ -2730,8 +2847,8 @@
          int b = g_nbig ? big_of(cur) : -1;
          if (b >= 0) {
              const big_pool *bp = &g_big[b];
@@ -297,15 +299,15 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
              uintptr_t seg_hi = MIN(hi, step_end);
              if (q >= 0 && g_pools[q].res) wired += seg_hi - cur;
              cur = seg_hi > cur ? seg_hi : hi;
-@@ -2605,6 +2725,7 @@
+@@ -2783,6 +2900,7 @@
  }
  int mtl_pool_span(uint64_t addr, uint64_t *lo, uint64_t *hi) { return mtl_pool_span_flags(addr, lo, hi, NULL); }
- static int mtl_lookup_why(uint64_t addr, uint64_t len, const char *why, void **buf, uint64_t *off, uint64_t *gpu, uint64_t *blen) {
+ static int mtl_lookup_why_ex(uint64_t addr, uint64_t len, const char *why, void **buf, uint64_t *off, uint64_t *gpu, uint64_t *blen, int *whole_ord) {
 +    t_valve_refused = 0;   // a leftover 1 from an earlier lookup would make a real "not in any pool" look like the valve's answer
      const pc_ent *c = pc_get(addr, len);
-     if (c) { *buf = (__bridge void *)c->buf; *off = addr - c->base; if (gpu) *gpu = c->gpu + *off; if (blen) *blen = c->blen; return 1; }
-     for (int pass = 0; pass < 2; pass++) {
-@@ -3839,9 +3960,13 @@
+     if (c) { *buf = (__bridge void *)c->buf; *off = addr - c->base; if (gpu) *gpu = c->gpu + *off; if (blen) *blen = c->blen;
+         if (whole_ord) *whole_ord = !(c->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && (c->reach == REACH_END || c->reach == REACH_WHOLE);
+@@ -4083,9 +4201,13 @@
      pend_add(dst, n, 2); g_mdx_epoch++;
      uint64_t gen = forward ? pool_gen_cur() : 0;
      void *sb, *db; uint64_t so, dof;
@@ -322,7 +324,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      }
      if (src != dst && src < dst + n && dst < src + n) { static int once;   // Metal leaves an overlapping copy undefined; seen only in Cuphead while its pool allocator gave out overlapping blocks (hle_nvn.c zcull_size)
          if (!once++) MLOG("[RED] buffer copy with overlapping source and destination (src %#llx dst %#llx, %llu bytes): the result is undefined", (unsigned long long)src, (unsigned long long)dst, (unsigned long long)n); }
-@@ -5091,7 +5216,11 @@
+@@ -5427,7 +5549,11 @@
      post_shadow_wb(dst, n);
      int pi = pend_add(dst, n, 1);
      void *db; uint64_t dof;
@@ -335,7 +337,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      int defer = (enc_open() || (ubd_lazy() && !g_blit)) && g_nubd < UBD_MAX && ubd_on();
      size_t need = (n + 255u) & ~(size_t)255u;   // 256-aligned slots: a deferred update is read in place by draws as a uniform buffer
      if (!g_ubs_buf || g_ubs_off + need > g_ubs_size) {
-@@ -5119,6 +5248,11 @@
+@@ -5455,6 +5581,11 @@
      rc_write(dst,n,&value,4);
      post_shadow_wb(dst, n);
      pend_add(dst, n, 3); g_mdx_epoch++;
@@ -347,7 +349,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      uint8_t b0 = (uint8_t)value;
      if (value == (uint32_t)b0 * 0x01010101u) { [blit_buf(0, 0, dst, dst + n) fillBuffer:(__bridge id<MTLBuffer>)db range:NSMakeRange(dof, n) value:b0]; return; }
      enum { PAT = 64 << 10 }; static __strong id<MTLBuffer> pat; static uint32_t pat_v; static int pat_ok;
-@@ -5129,7 +5263,13 @@
+@@ -5465,7 +5596,13 @@
  void mtl_sub_fill(uint64_t dst, uint64_t n, uint32_t value) {
      if (!n) return;
      void *db; uint64_t dof;
@@ -362,7 +364,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      sub_fill_buffer(dst, n, value, db, dof);
  }
  
-@@ -6518,7 +6658,10 @@
+@@ -7012,7 +7149,10 @@
  
  // Idle trimming defaults to 2000 ms on small working-set devices (< 6 GB: 8 GB Macs/iPhones, M1 iPads) and 0 elsewhere.
  // An explicit DM_NVN_UPLOAD_IDLE_MS overrides the default; an explicit 0 disables trimming while still reporting the cache for A/B runs.
@@ -374,7 +376,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
  static int g_up_idle_report;
  static uint64_t up_idle_period(void) {
      static int64_t ns = -1;
-@@ -7106,6 +7249,10 @@
+@@ -7603,6 +7743,10 @@
  static uint64_t g_up_src_made;   // source buffers made (t_upload_src)
  static id<MTLBuffer> up_big_src(uint64_t addr, uint64_t len, uint64_t *off, int may_split) {
      // Not once the raw memory table holds the whole pool (big_full): the lookup finds that buffer. Ocarina of Time's first scene made 4,664 of these in one batch, 2.1 GB counted against the working set for pages already wired
@@ -382,10 +384,10 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
 +    // through mtl_addr, failed, and the texture stayed black for good - Nier, issue #14). The temporary is load-bearing for a windowed pool: a window is BIG_WIN
 +    // past the address, not the upload's length, and the batch's own pages are what it must read. The cost is the re-uploads, and the chain's MetalStorageBounds
 +    // (upstream e0cf2ac7) is the way to stop guessing instead of this.
-     pthread_mutex_lock(&g_mu); int k = big_of(addr), in = k >= 0 && !g_big[k].full;
+     os_unfair_lock_lock(&g_mu); int k = big_of(addr), in = k >= 0 && !g_big[k].full;
      if (k < 0 && len) { int i = pool_held(addr, len); in = i >= 0 && !g_pools[i].res && !pool_in_gmem(&g_pools[i]); }
-     pthread_mutex_unlock(&g_mu);
-@@ -7116,7 +7263,7 @@
+     os_unfair_lock_unlock(&g_mu);
+@@ -7613,7 +7757,7 @@
      if (may_split && budget && g_up_src_bytes && b - a > budget - MIN(g_up_src_bytes, budget)) { up_flush(); up_begin(); }
      id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)a length:b - a options:MTLResourceStorageModeShared deallocator:nil];
      if (!buf) return nil;
@@ -394,7 +396,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      if (budget) g_up_src_bytes += b - a;
      res_add(buf); [g_up_keep addObject:buf]; *off = (uint64_t)addr - a;
      return buf;
-@@ -8378,6 +8525,63 @@
+@@ -9129,6 +9273,63 @@
          g_gws[i].taken = 1;
      }
      pthread_mutex_unlock(&g_gws_mu);
@@ -458,29 +460,20 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
  }
  // A pool's zero-copy buffer, which the GPU writes through. One made while any of its pages is read-only drops every GPU write through it, silently, so it is made over its protected pages
  // opened (nvn_dirty_open: writable, not counted as written, protected again once it is made; issue #1591). A chunk of a large pool is made long after the pool, by when uploads and GPU writes
-@@ -10166,7 +10370,7 @@
-         }
-     }
-     id have = (!off && g_pool_walk) ? (__bridge id)own_peek_ref(t->serial) : tex_get(t->serial);
--    if (!packaged && !have && DM_GAME_TEX_DIRTY_UPLOAD && t->mem && on_sub_thread()) { int nvn_ft_written(const tex_t *); packaged = nvn_ft_written(t); }   // first use of a texture the CPU wrote since init without a flush (hle_nvn.c)
-+    if (!packaged && !have && tex_dirty_upload_on() && t->mem && on_sub_thread()) { int nvn_ft_written(const tex_t *); packaged = nvn_ft_written(t); }   // first use of a texture the CPU wrote since init without a flush (hle_nvn.c)
-     if (!packaged && !have && on_sub_thread() && tex_cpu_content(t)) { mtl_tex_cpu_written(t); packaged = 1; }   // storage the CPU wrote before its first use (tex_cpu_content)
-     if (!packaged && !have && on_sub_thread() && linear_storage_ok(t)) {   // a linear texture no view on its buffer can take (iOS wants 64-byte rows; Axiom Verge's 8x8 RGBA8 linear textures have 32): uploaded, and again after CPU writes
-         uint32_t pf; void *mb; uint64_t mo; size_t row;
-@@ -10419,6 +10623,34 @@
-         MLOG("system memory at frame %llu: free %llu MB, wired %llu MB, compressed %llu MB, file-backed %llu MB, purgeable %llu MB, of %llu MB; residency set %llu MB; %s", frame,
+@@ -11314,6 +11515,34 @@
+         MLOG("system memory at frame %llu: free %llu MB, wired %llu MB, compressed %llu MB, file-backed %llu MB, purgeable %llu MB, of %llu MB; residency set %llu MB%s; %s", frame,
               (unsigned long long)sm.free, (unsigned long long)sm.wired, (unsigned long long)sm.compressed, (unsigned long long)sm.file, (unsigned long long)sm.purgeable, (unsigned long long)sm.total,
-              (unsigned long long)(atomic_load_explicit(&g_res_alloc_bytes, memory_order_relaxed) >> 20), pl); }
+              (unsigned long long)(atomic_load_explicit(&g_res_alloc_bytes, memory_order_relaxed) >> 20), snap_s, pl); }
 +    // How the residency set is spent, by kind, on every readout (res_top prints this only at the first out-of-memory error): a set that climbs by the region, with the guest's pool wrappers
 +    // in it, is the question this line answers. Which bucket grows decides which one to go after; it prints only, it never refuses anything
 +    {   unsigned long long kn[4] = {0, 0, 0, 0}, kb[4] = {0, 0, 0, 0}, pool_b = 0, used_b = 0, borrow_b = 0, chunk_b = 0, chunk_n = 0, old_n = 0, old_b = 0; unsigned used_n = 0; int npools = 0, nbig = 0;
 +        @autoreleasepool {
-+            pthread_mutex_lock(&g_res_mu);
++            os_unfair_lock_lock(&g_res_mu);
 +            for (id<MTLAllocation> o in g_res_objects.allObjects) { uint64_t z = o.allocatedSize;
 +                int k = [(id)o conformsToProtocol:@protocol(MTLTexture)] ? 0 : [(id)o conformsToProtocol:@protocol(MTLHeap)] ? 1 : ((id<MTLBuffer>)o).storageMode == MTLStorageModeShared ? 2 : 3;
 +                kb[k] += z; kn[k]++; }
-+            pthread_mutex_unlock(&g_res_mu);
-+            pthread_mutex_lock(&g_mu);
++            os_unfair_lock_unlock(&g_res_mu);
++            os_unfair_lock_lock(&g_mu);
 +            npools = g_npool; nbig = g_nbig;
 +            for (int i = 0; i < g_npool; i++) if (g_pools[i].buf) pool_b += g_pools[i].buf.length;
 +            for (unsigned w = 0; w < USED_MAX / 64; w++) { uint64_t m = atomic_load(&g_used[w]); while (m) { unsigned b = (unsigned)__builtin_ctzll(m); m &= m - 1; unsigned i = w * 64 + b; if (i < (unsigned)g_npool && g_pools[i].buf) used_b += g_pools[i].buf.length; } atomic_store(&g_used[w], 0); }
@@ -489,7 +482,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
 +            for (int j = 0; j < g_nbig; j++) {   // a large pool's chunks are entries of their own (big_new), keyed by the pool's memory
 +                for (int i = 0; i < g_npool; i++) if (g_pools[i].key == g_big[j].mem && g_pools[i].buf) { chunk_n++; chunk_b += g_pools[i].buf.length; }
 +                old_n += atomic_load_explicit(&g_big_retire_n, memory_order_relaxed); }
-+            pthread_mutex_unlock(&g_mu);
++            os_unfair_lock_unlock(&g_mu);
 +        }
 +        MLOG("residency set by kind: textures %llu, %llu MB; heaps %llu, %llu MB; shared buffers %llu, %llu MB; private buffers %llu, %llu MB; pool buffers %d, %llu MB; large pools %d, chunks %llu, %llu MB, chunks a longer one replaced %llu, %llu MB",
 +             kn[0], kb[0] >> 20, kn[1], kb[1] >> 20, kn[2], kb[2] >> 20, kn[3], kb[3] >> 20, npools, pool_b >> 20, nbig, chunk_n, chunk_b >> 20, old_n, old_b >> 20);
@@ -502,7 +495,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      { void mtl_vc_stats(unsigned *, uint64_t *, uint64_t *, uint64_t *), mtl_tb2_stats(uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *); uint64_t mtl_tex_mis_count(void); unsigned vn; uint64_t vh, vm, vu, tb, tm, tf, tc, tcb;
        mtl_vc_stats(&vn, &vh, &vm, &vu); mtl_tb2_stats(&tb, &tm, &tf, &tc, &tcb);
        MLOG("texture views by Metal texture (vc_get): %u textures hold cached views; %llu views reused, %llu made in total (%llu could not be cached); texture buffers bound as 2D rows for wrapped 1D fetches %llu times, %llu made, %llu failed, %llu copied into aligned rows (%llu MB) "
-@@ -11955,16 +12187,23 @@
+@@ -12886,16 +13115,23 @@
      NSData *stamp_data = msl_data([NSString stringWithFormat:@"%@/inputs.tsv", msl_dir]);
      NSString *stamp = stamp_data ? [[NSString alloc] initWithData:stamp_data encoding:NSUTF8StringEncoding] : nil, *st_game = nil, *st_inputs = nil;
      for (NSString *ln in [stamp componentsSeparatedByString:@"\n"]) {
@@ -530,7 +523,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      if (!table_head_ok(head, want)) {
          MLOG("[RED] %sc1_full.tsv is stale or missing (its header must name this library's chain and inputs; a full dmsh_build.py run makes it); every c1 gets its own 64 KiB", is_sib ? "sibling " : "");
      } else {
-@@ -11975,7 +12214,7 @@
+@@ -12906,7 +13142,7 @@
      {   // cb_extent.tsv (tools/cb_extent.py), beside c1_full.tsv: without it a uniform block updated in part inside a pass is copied whole, up to 64 KB (ubp_get)
          NSString *xp = [[shmap_path stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"cb_extent.tsv"];
          NSString *xt = [NSString stringWithContentsOfFile:xp encoding:NSUTF8StringEncoding error:nil];
@@ -539,7 +532,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
          if (!table_head_ok(xh, want)) MLOG("%scb_extent.tsv is stale or missing: uniform reads are taken to reach the whole binding", is_sib ? "sibling " : "");
          else { NSMutableDictionary *d = [NSMutableDictionary dictionary];
              for (NSString *line in [xt componentsSeparatedByString:@"\n"]) { if (!line.length || [line hasPrefix:@"#"]) continue;
-@@ -12004,7 +12243,7 @@
+@@ -12935,7 +13171,7 @@
      char shbuf[2048], mslbuf[2048];
      if (!dm_programs_row_get(row, "DM_NVN_SHMAP", shbuf, sizeof shbuf) || !dm_programs_row_get(row, "DM_MSL_DIR", mslbuf, sizeof mslbuf)) return;
      NSString *shpath = @(shbuf);
@@ -548,7 +541,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      if ([mdir isEqualToString:g_msl_dir]) return;
      for (MslSibLib *e in g_sib_libs) if ([e->msl_dir isEqualToString:mdir]) return;
      NSFileManager *fm = NSFileManager.defaultManager;
-@@ -12026,7 +12265,7 @@
+@@ -12957,7 +13193,7 @@
  static void shmap_read(void) {
      if (g_shmap) return;
      const char *e = getenv("DM_NVN_SHMAP");
@@ -557,7 +550,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      NSString *txt = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
      if (!txt) MDIE("cannot read the shader map %s (DM_NVN_SHMAP can name another)", path.UTF8String);
      g_shmap = [NSMutableDictionary dictionary];
-@@ -12034,13 +12273,13 @@
+@@ -12965,13 +13201,13 @@
      g_shmap_path = path;
      const char *m = getenv("DM_MSL_DIR");
      // Library directory = <DM_MSL_DIR or default cache>/b-<translation chain version>: the version comes from dm/gfx/nvn/dmsh_chain.h (tools/dmsh_chain.py), one for every game; a host built from an old source tree only accepts libraries of the old version
@@ -575,7 +568,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      // Multi-program applications (DM_PROGRAMS): a program that mounts another program's RomFS by index (e.g. ROMANCE OF THE THREE KINGDOMS 8 REMAKE program 1 mounting program 0)
      // loads shaders from that sibling's RomFS. Merge any sibling NVN shader maps without overriding this program's own keys; sibling .img and c1/cb tables open lazily on first load.
      dm_programs_each(shmap_add_sibling_cb, NULL);
-@@ -12062,7 +12301,7 @@
+@@ -12994,7 +13230,7 @@
      NvShader *geo_lean_v[5]; uint8_t geo_lean_tried;   // a geometry shader's lean kernels by input topology (looked up once)
      NvShader *geo_bg_v[5], *geo_bgv_v; uint8_t geo_bg_tried;   // its kernels by input topology (_bg<n>) and its reader (_bgv), looked up once (bit 7: the reader)
      NSMutableDictionary *geo_mesh;   // a vertex shader's mesh entries by lean kernel key (geo_mesh_fn; NSNull: none)
@@ -584,18 +577,20 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      uint8_t up_color;   // such a shader's colour, from its code at load with DM_UPSCALER=metalfx (up_mfx_color; UP_COLOR_UNREAD otherwise)
      int gs_loc, lay_loc; char gs_comp, lay_comp;   // a slice-writing geometry shader (no function: the layer comes from input gs_loc.gs_comp) / a vertex shader with layer entry points writing output lay_loc.lay_comp (dmsh_build.py gs_slice, vs_layer_entry); -1 = none
      uint8_t buf_n, buf_idx[NVN_REFL_MAXB], has_unk_buf;   // and those that read a buffer or a handle out of one (sh_buf_list), made with tex_idx; has_unk_buf: 1 if SBUFU, SBUFQ, or GMEM is present
-@@ -12086,8 +12325,8 @@
-     NSString *ventry; id<MTLFunction> vfn; int vfn_state; uint8_t depth_zero, msl_lib; uint32_t vs_dev_gen;
+@@ -13020,9 +13256,9 @@
      NSString *pentry, *wlentry, *vinentry;   // a vertex shader's entry point in its pulling library, that library's wide-line one, and its entry point in the shadow-input library, as the reflection names them (side_entry); nil: ventry's name (a layer entry point)
      id<MTLFunction> pfn, wlfn; int pfn_state, has_pull;   // wlfn: the wide-line entry of the pulling library (wlentry, dmsh_pull.py; nvn_wline.inc), nil when it has none
+     NSString *bcentry, *bcventry; id<MTLLibrary> bdlib; id<MTLFunction> bcfn, bcvfn; int bdlib_state, has_bc; uint8_t noop_depth;   // <key>_bd bias-clamp side library (DM_NVN_BIAS_CLAMP); noop_depth: fragment shader has no discard/depth/smask/memory-write side effects in a color-less pass
 -    id<MTLLibrary> alib; id<MTLFunction> afn; int afn_state, has_alpha, has_bz;   // has_bz: its entry points read the blend weight word (bz_bind)
--    id<MTLLibrary> llib; NSMutableDictionary<NSNumber *, id<MTLFunction>> *lfn; int lfn_state, has_logic; } @end   // llib: the side library <key>_bx for logic operations, lfn: fn's entry point (a shader without the typed-output one, which holds its own) specialized per set of targets (lo_fn; lfn_state as afn_state; has_logic: the reflection names its entry points, dmsh_logic.py)   // afn: the alpha test entry point of fn in the side library <key>_bx (alib), (at_fn; afn_state 0 untried, 1 loaded, 2 failed; has_alpha: the reflection names it, dmsh_alpha.py)   // pfn: the same entry of the pulling library <key>_bp (pull_fn; has_pull: the reflection names one, dmsh_pull.py)   // vertex: the entry point loaded (by the depth mode); vfn: the same entry of the shadow-input library <key>_bv (vin_fn; state 0 untried, 1 loaded, 2 failed)
+-    id<MTLLibrary> llib; NSMutableDictionary<NSNumber *, id<MTLFunction>> *lfn; int lfn_state, has_logic;
+-    id<MTLLibrary> pv_lib, pvm_lib; id<MTLFunction> pvm_fn; int pv_lib_state, pvm_state, pvm_z; } @end   // pv_lib / pvm_lib: pre-Apple10 LDTRAM fallback (<key>_bpv / <key>_bm, nvn_pv_mesh.inc)   // llib: the side library <key>_bx for logic operations, lfn: fn's entry point (a shader without the typed-output one, which holds its own) specialized per set of targets (lo_fn; lfn_state as afn_state; has_logic: the reflection names its entry points, dmsh_logic.py)   // afn: the alpha test entry point of fn in the side library <key>_bx (alib), (at_fn; afn_state 0 untried, 1 loaded, 2 failed; has_alpha: the reflection names it, dmsh_alpha.py)   // pfn: the same entry of the pulling library <key>_bp (pull_fn; has_pull: the reflection names one, dmsh_pull.py)   // vertex: the entry point loaded (by the depth mode); vfn: the same entry of the shadow-input library <key>_bv (vin_fn; state 0 untried, 1 loaded, 2 failed)
 +    id<MTLLibrary> alib; id<MTLFunction> afn; NSMutableDictionary *aufn; int afn_state, has_alpha, has_bz;   // has_bz: its entry points read the blend weight word (bz_bind); afn: the alpha test entry point of fn in the side library, aufn: fn_u's specialized per integer targets (at_fn); blib below holds it too in a package from a machine without Apple's compiler
-+    id<MTLLibrary> llib; NSMutableDictionary<NSNumber *, id<MTLFunction>> *lfn; int lfn_state, has_logic; id<MTLLibrary> blib; } @end   // blib: the base library <key>_b, which in a package from a machine without Apple's compiler is source that already holds the <entry>_a / <entry>_l too (nometal_run.py split_into_one_library): at_fn / lo_fn fall back to it when there is no side library   // llib: the side library <key>_bx for logic operations, lfn: fn's entry point (a shader without the typed-output one, which holds its own) specialized per set of targets (lo_fn; lfn_state as afn_state; has_logic: the reflection names its entry points, dmsh_logic.py)   // afn: the alpha test entry point of fn in the side library <key>_bx (alib), (at_fn; afn_state 0 untried, 1 loaded, 2 failed; has_alpha: the reflection names it, dmsh_alpha.py)   // pfn: the same entry of the pulling library <key>_bp (pull_fn; has_pull: the reflection names one, dmsh_pull.py)   // vertex: the entry point loaded (by the depth mode); vfn: the same entry of the shadow-input library <key>_bv (vin_fn; state 0 untried, 1 loaded, 2 failed)
++    id<MTLLibrary> llib; NSMutableDictionary<NSNumber *, id<MTLFunction>> *lfn; int lfn_state, has_logic; id<MTLLibrary> blib;
++    id<MTLLibrary> pv_lib, pvm_lib; id<MTLFunction> pvm_fn; int pv_lib_state, pvm_state, pvm_z; } @end   // blib: the base library <key>_b, which in a package from a machine without Apple's compiler is source that already holds the <entry>_a / <entry>_l too (nometal_run.py split_into_one_library): at_fn / lo_fn fall back to it when there is no side library   // pv_lib / pvm_lib: pre-Apple10 LDTRAM fallback (<key>_bpv / <key>_bm, nvn_pv_mesh.inc)   // llib: the side library <key>_bx for logic operations, lfn: fn's entry point (a shader without the typed-output one, which holds its own) specialized per set of targets (lo_fn; lfn_state as afn_state; has_logic: the reflection names its entry points, dmsh_logic.py)   // afn: the alpha test entry point of fn in the side library <key>_bx (alib), (at_fn; afn_state 0 untried, 1 loaded, 2 failed; has_alpha: the reflection names it, dmsh_alpha.py)   // pfn: the same entry of the pulling library <key>_bp (pull_fn; has_pull: the reflection names one, dmsh_pull.py)   // vertex: the entry point loaded (by the depth mode); vfn: the same entry of the shadow-input library <key>_bv (vin_fn; state 0 untried, 1 loaded, 2 failed)
  @implementation NvShader
  - (void)dealloc { free(rf.c1); free(geo_slot); }
  @end
-@@ -12289,6 +12528,27 @@
+@@ -13225,6 +13461,27 @@
      if (!s || [g_pso_user_seen containsObject:s]) return;
      [g_pso_user_seen addObject:s]; fputs(line, f); fflush(f);
  }
@@ -623,7 +618,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
  // A library's name for the pipeline archive's index (arch_key): a digest of its bytes (SHA-256, first 16 bytes in hex), the same at every start and in every container. Not the file
  // it came from: Metal hands out one MTLFunction per function content, device-wide, so two shader keys whose libraries are the same bytes (Unity's sprite shaders: Cuphead's
  // c58ee1901c9eaaff, 229e46ed4370120b, bf6707736e88cca0 and 8e36438c7208b3c6 are one 23,038-byte library) share one function object, and fn4_note keeps the descriptor of whichever
-@@ -12351,6 +12611,20 @@
+@@ -13300,6 +13557,31 @@
      return lib;
  }
  static id<MTLLibrary> lib_from_map(msl_map f, NSError **err) {
@@ -635,16 +630,27 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
 +        static _Atomic int said;
 +        if (!atomic_exchange_explicit(&said, 1, memory_order_relaxed))
 +            MLOG("shader libraries: this package holds Metal source, compiled on the device (the packing machine had no Metal compiler)");
++        // Digest the source bytes before the mapping goes: arch_key names a library by a digest of its bytes, and an untagged
++        // library has no key (arch_key returns 0), so every captured pipeline landed in an archive with an empty index and the
++        // next start prepared the whole prewarm list again.
++        uint8_t hs[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(f.data, (CC_LONG)f.size, hs);
 +        NSString *src = [[NSString alloc] initWithBytes:f.data length:f.size encoding:NSUTF8StringEncoding];
 +        munmap(f.base, f.base_len);
 +        id<MTLLibrary> lib = src ? [g_dev newLibraryWithSource:src options:src_compile_options() error:err] : nil;
 +        if (!lib && !src && err) *err = [NSError errorWithDomain:@"dm" code:1 userInfo:@{NSLocalizedDescriptionKey: @"not a compiled library and not readable source"}];
++        if (lib) {
++            char low[33], up[65];
++            for (int i = 0; i < 16; i++) snprintf(low + 2 * i, 3, "%02x", hs[i]);
++            for (int i = 0; i < 32; i++) snprintf(up + 2 * i, 3, "%02X", hs[i]);
++            objc_setAssociatedObject(lib, &g_lib_tag, @(low), OBJC_ASSOCIATION_COPY_NONATOMIC);
++            objc_setAssociatedObject(lib, &g_lib_sha256, @(up), OBJC_ASSOCIATION_COPY_NONATOMIC);
++        }
 +        return lib;
 +    }
      size_t sz = f.size;
      uint8_t h[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(f.data, (CC_LONG)sz, h);
      dispatch_data_t d;
-@@ -12388,7 +12662,14 @@
+@@ -13337,7 +13619,14 @@
              msl_img_slot_t *sl = &g_msl_slots[slot];
              int ws = atomic_load_explicit(&sl->whole_state, memory_order_acquire);
              if (ws == 0) ws = msl_image_whole_init_slot(slot, img);
@@ -660,7 +666,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
                  return lib_mark_file(lib_from_slice(g_msl_slot_data[slot], sl->base + x->a, (size_t)x->a, (size_t)x->b, err), path);
              if (msl_image_map(img, x, &f)) return lib_mark_file(lib_from_map(f, err), path);
          }
-@@ -12683,8 +12964,8 @@
+@@ -13644,8 +13933,8 @@
      if (sib) msl_sib_tables_load(sib);
      NSData *jd = msl_data([NSString stringWithFormat:@"%@/%@.json", dir, pc]);
      NSDictionary *j = jd ? [NSJSONSerialization JSONObjectWithData:jd options:0 error:nil] : nil;
@@ -671,7 +677,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
          o->gs_loc = [j[@"gs_slice"][@"loc"] intValue]; o->gs_comp = [[j[@"gs_slice"][@"comp"] description] UTF8String][0];
          return o;
      }
-@@ -12692,7 +12973,7 @@
+@@ -13653,7 +13942,7 @@
      NSString *lp = [NSString stringWithFormat:@"%@/%@.metallib", dir, pc];
      id<MTLLibrary> lib = lib_from_file(lp, &e);
      if (!lib || !j) { MLOG("[RED] failed to load shader %s: %s", pc.UTF8String, e ? e.localizedDescription.UTF8String : "no reflection json"); shader_missing_note(pc.UTF8String); return nil; }
@@ -680,7 +686,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      if (layer && !j[@"entry_layer"]) { MLOG("[RED] vertex shader %s has no layer entry points", pc.UTF8String); return nil; }
      NvShader *o = [NvShader new]; o->gs_loc = o->lay_loc = -1; o->msl_lib = lib_idx;
      if (stage == NVN_RT_RESOURCE_STAGE && [j[@"rt"] isKindOfClass:NSDictionary.class]) o->rtMetadata = [j[@"rt"] copy];
-@@ -12749,6 +13030,14 @@
+@@ -13721,6 +14010,14 @@
      if (stage == 1) o->has_alpha = [j[@"alpha"] isKindOfClass:[NSDictionary class]];
      if (stage == 1) o->has_bz = [j[@"blend_zero"] boolValue];
      if (stage == 1) o->has_logic = [j[@"logic"] isKindOfClass:[NSDictionary class]];
@@ -695,7 +701,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      // A function that declares function constants cannot go into a pipeline until it is specialized, even when every constant is optional (fn_load specializes defaults before touching g_fn4).
      if (j[@"entry_discard"]) {
          o->discard_fn = fn_load(lib, j[@"entry_discard"], NULL);
-@@ -12761,7 +13050,10 @@
+@@ -13733,7 +14030,10 @@
      }
      if (stage == 1 && [j[@"entry_u"] isKindOfClass:NSString.class]) { o->u_name = j[@"entry_u"]; o->u_side = [j[@"entry_u_side"] boolValue];   // in the side library: looked up when a pipeline takes it (typed_fn)
          o->u_alpha = [j[@"entry_u_alpha"] boolValue]; o->u_logic = [j[@"entry_u_logic"] boolValue]; o->u_dual = [j[@"entry_u_dual"] boolValue]; o->u_depth = [j[@"entry_u_depth"] boolValue];
@@ -707,7 +713,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      if (o->rf.nb) {
          o->ae = [o->fn newArgumentEncoderWithBufferIndex:o->rf.abi];
          int max_aid = -1;
-@@ -16207,6 +16499,8 @@
+@@ -17810,6 +18110,8 @@
          NSError *e = nil; const char *why = NULL;
          if (!fs->ulib_state) { id<MTLLibrary> lib = bx_lib(fs, &e); os_unfair_lock_lock(&g_u_lock); int first = !fs->ulib_state; if (first) { fs->ulib = lib; fs->ulib_state = lib ? 1 : 2; } os_unfair_lock_unlock(&g_u_lock);
              static _Atomic int n; int k = first && lib ? atomic_fetch_add(&n, 1) + 1 : 0; if (k && (k <= 3 || !(k & (k - 1)))) MLOG("typed outputs: side library of %s loaded for target classes 0x%x%s%s (%d shaders so far)", fs->key, cls, du ? " (dual-source)" : "", nd ? " (no depth)" : "", k); }
@@ -716,7 +722,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
          if (!fs->ulib) why = "no side library";
          else if (!(f = side_spec(fs->ulib, fs->u_name, cls, at, lo, du, nd, lo ? targets : 0, &e))) why = "it did not specialize";
          else if (!fn_args_match(fs, f)) why = "its argument buffer differs from the base library's";
-@@ -16238,13 +16532,17 @@
+@@ -17841,13 +18143,17 @@
      NSError *e = nil;
      if (!fs->afn_state) {
          fs->afn_state = 2;
@@ -735,7 +741,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
          if (!why) { fs->afn_state = 1; fs->alib = lib; static int n; if (++n <= 3 || !(n & (n - 1))) MLOG("alpha test: side library of %s loaded (%d shaders so far)", fs->key, n); }
          else { static int n; if (n++ < 8) MLOG("[RED] alpha test entry points of %s not usable (%s%s%s): its alpha-tested draws go without the test", fs->key, why, e ? ": " : "", e ? e.localizedDescription.UTF8String : ""); }
      }
-@@ -16402,7 +16700,9 @@
+@@ -18005,7 +18311,9 @@
      NSError *e = nil; const char *why = NULL;
      if (!fs->lfn_state) {
          fs->lfn_state = 2;
@@ -746,7 +752,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
          else why = "no library";
      }
      id<MTLFunction> f = nil; NSNumber *k = @(targets & 0xff);
-@@ -18705,6 +19005,96 @@
+@@ -20887,6 +21195,96 @@
      g_pt_spec_ns += bp_now() - ts;
      return ps;
  }
@@ -830,7 +836,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
 +    id<MTLFunction> fn = learn_fn(fs, m);
 +    if (!fn) return nil;
 +    d.fragmentFunction = fn;
-+    id<MTLRenderPipelineState> ps = pso_build_ex(d, pso_off(k, fs, g_pso_lmap != NULL), e, 1);
++    id<MTLRenderPipelineState> ps = pso_build_ex_a(d, pso_off(k, fs, g_pso_lmap != NULL), e, 1, NULL);
 +    if (!ps) return nil;
 +    char slots[64], why[96];   // eight unsigned and eight signed slots spelled out is 38 characters, not 32
 +    learn_slots(m, slots, sizeof slots);
@@ -840,10 +846,10 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
 +    return ps;
 +}
 +#endif
- static id<MTLRenderPipelineState> pso_build(MTLRenderPipelineDescriptor *d, uint64_t off, NSError **e) { return pso_build_ex(d, off, e, 1); }   // off: host specialization (pso_off)
+ static id<MTLRenderPipelineState> pso_build_ex(MTLRenderPipelineDescriptor *d, uint64_t off, NSError **e, int compile) { return pso_build_ex_a(d, off, e, compile, NULL); }
+ static id<MTLRenderPipelineState> pso_build(MTLRenderPipelineDescriptor *d, uint64_t off, NSError **e) { return pso_build_ex_a(d, off, e, 1, NULL); }   // off: host specialization (pso_off)
  // Whether any sized storage/uniform binding on sh may need the sparse page-table fallback (sbuf_sparse).
- // Fast path: returns 0 immediately when the shader has no SBLEN table or no sparse virtual pool has ever been mapped.
-@@ -19102,7 +19492,7 @@
+@@ -21349,7 +21747,7 @@
  static MTL4RenderPipelineDescriptor *pre_desc(NSString *vk, NSString *fk, int zero) {
      NSDictionary *vj = pre_json(vk), *fj = pre_json(fk);
      if ((!vj && pre_lib_absent(vk, @"_b.json")) || (!fj && pre_lib_absent(fk, @"_b.json"))) return nil;
@@ -852,7 +858,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      if (vj[@"mesh_stage"]) return nil;   // a mesh shader's pair (shader_pairs.tsv holds them for its padding): mesh pipelines are built at the draw (nvn_geometry.inc mtk_pso), no base
      NSString *ventry = zero && vj[@"entry_z"] ? vj[@"entry_z"] : vj[@"entry"], *fentry = fj[@"entry"] ?: @"main0";
      int pull = [vj[@"pull"] isKindOfClass:[NSDictionary class]];
-@@ -19149,7 +19539,7 @@
+@@ -21397,7 +21795,7 @@
  // the same for the archive it makes offline, from the same files
  static NSString *pre_stamp(NSString *txt, int zero) {
      NSData *d = [txt dataUsingEncoding:NSUTF8StringEncoding]; uint8_t h[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(d.bytes, (CC_LONG)d.length, h);
@@ -861,10 +867,10 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
              h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]];
  }
  // The device's own prebuilt.tsv: that stamp, then whether the run found every library file its pairs need: "libs all", or "libs missing <file>" naming one it lacked (pre_lib_absent).
-@@ -19484,6 +19874,11 @@
+@@ -21736,6 +22134,11 @@
      if (!ps) {
-         MTLRenderPipelineDescriptor *d = pso_desc(&k, vs, fs, ms_fn ? ms_fn : g_pso_fsfn, g_pso_lmap != NULL);
-         ps = pso_build(d, pso_off(&k, fs, g_pso_lmap != NULL), &e);
+         MTLRenderPipelineDescriptor *d = pso_desc(&k, vs, fs, g_pso_fsfn, g_pso_lmap != NULL);
+         ps = pso_build_ex_a(d, pso_off(&k, fs, g_pso_lmap != NULL), &e, 1, &archived);
 +#ifdef DM_SHELL
 +        // The pass binds an integer target that this shader writes from a float output: compile the shader again with
 +        // that declaration fixed, keep the row, and use the pipeline that comes out of it (dm_shader_learn.h)
@@ -873,7 +879,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      }
      if (!took && !fast) {   // the draw waited for a compile (built here, made from its queued build, or waited for its running build)
          uint64_t w = bp_now() - bt - (g_pt_pred_ns - pred0); g_pw_n[why]++; g_pw_ns[why] += w;
-@@ -20505,7 +20900,7 @@
+@@ -23186,7 +23589,7 @@
          MLOG("[RED] pipeline prebuild: %d requested pipeline keys still missing from %s after up to %d retries (%d lost from interrupted periods, %d repeated compiler-service failures%s%s)",
               missing, out.UTF8String, g_arch_pkg_max_retries, missing_lost, missing_died, sample.count ? "; keys: " : "", sample.count ? [sample componentsJoinedByString:@", "].UTF8String : "");
      }
@@ -882,7 +888,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      if (k) [stamp writeToFile:[out stringByAppendingPathComponent:@"prewarm.tsv"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
      MLOG("pipeline prebuild: %d files (%.1f MB) for the app to bundle in %s", k, bytes / 1048576.0, out.UTF8String);
      int ok = !bad && !atomic_load(&g_arch_cap_off) && !missing;
-@@ -31628,7 +32023,11 @@
+@@ -36271,7 +36674,11 @@
      d.inputWidth = bw; d.inputHeight = bh; d.outputWidth = ow; d.outputHeight = oh;
      d.autoExposureEnabled = (c->flags & DLSS_F_AUTO_EXPOSURE) != 0;
      if (@available(macOS 27.0, iOS 27.0, *)) {
@@ -894,7 +900,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      }
      // Build the final upscaler now, not in the background. With the default (NO), MetalFX hands back an interim upscaler and swaps in the one it compiles behind it; on
      // Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition (0400FF500E34A001, 2.0.0; M2 Pro, macOS 27.3 26C5035r) that swap failed every run on the 97th
-@@ -31648,7 +32047,9 @@
+@@ -36291,7 +36698,9 @@
      }
      if (fx && !e->sc && native_out_mv) {
          MLOG("DLSS: MetalFX made no temporal scaler with output-size motion vectors; drawing them down to the input's size");
@@ -904,7 +910,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
          e->out_mv = 0;
          e->sc = [d newTemporalScalerWithDevice:g_dev compiler:g_dlss_comp];
      }
-@@ -31665,11 +32066,16 @@
+@@ -36308,11 +36717,16 @@
      id<MTL4FXTemporalScaler> sc = e->sc;
      MTLTextureUsage mask_usage = 0;
      if (e->mask) {
@@ -922,7 +928,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      }
      const MTLTextureUsage usage[] = {
          sc.colorTextureUsage | MTLTextureUsageShaderRead, sc.depthTextureUsage, sc.motionTextureUsage, 0, mask_usage,
-@@ -31931,11 +32337,16 @@
+@@ -36574,11 +36988,16 @@
      if (!e->mask) bias = nil;
      if (bias) {
          MTLTextureUsage u;
@@ -940,7 +946,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
          if ((bias.usage & u) != u) bias = tex_upgrade(c->tex[DLSS_BIAS], bias, u, bias.pixelFormat);
      }
      id<MTLTexture> expo = c->tex[DLSS_EXPOSURE] ? tex_mtl_replay(c->tex[DLSS_EXPOSURE]) : nil;
-@@ -31970,11 +32381,15 @@
+@@ -36613,11 +37032,15 @@
          sc.colorTexture = col; sc.depthTexture = dep; sc.motionTexture = mot; sc.outputTexture = sc_out; sc.exposureTexture = expo; sc.reactiveMaskTexture = bias;
          sc.inputContentWidth = iw; sc.inputContentHeight = ih;
          if (@available(macOS 27.0, iOS 27.0, *)) {   // the rectangles' corners: all at the origin on the game seen, so an older system loses nothing there
@@ -956,7 +962,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
          }
          sc.motionVectorScaleX = a.mv[0]; sc.motionVectorScaleY = a.mv[1];
          sc.jitterOffsetX = a.jitter[0]; sc.jitterOffsetY = a.jitter[1];
-@@ -33844,6 +34259,7 @@
+@@ -38692,6 +39115,7 @@
  static int g_up_mfx_mode;   // DM_UPSCALER as a switch mode (sw_mode): 1 metalfx; ab, with DM_AB, MetalFX in every second phase and the game's network in the others (a measurement in one process)
  static int up_mfx_key_count(void);
  static int up_mfx_on(void) {   // whether MetalFX may stand in at all (metalfx, or ab with DM_AB); sw_on(g_up_mfx_mode) at each dispatch says whether it does now
@@ -964,7 +970,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      static int v = -1;
      if (v >= 0) return v;
      const char *e = getenv("DM_UPSCALER");
-@@ -33945,6 +34361,7 @@
+@@ -38793,6 +39217,7 @@
          NSString *k = [[NSString alloc] initWithBytes:cs->key length:strnlen(cs->key, 16) encoding:NSUTF8StringEncoding];
          if ([g_up_keys containsObject:k]) return 1;
      }
@@ -972,7 +978,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      return 0;
  }
  // Whether cs binds exactly one texture and one image (rejects multi-texture shaders inside an NDSR pack, such as Ocarina's VR pre-passes and NDVE's 4f41ccf24f163e0d resampler)
-@@ -33970,6 +34387,7 @@
+@@ -38818,6 +39243,7 @@
      }
      uint32_t ncode = prog_code_len(p, st);
      cs->up_color = p->sd[st].data && ncode && ncode < (1u << 24) ? up_mfx_color((const void *)(uintptr_t)p->sd[st].data, ncode) : UP_COLOR_KEEP;
@@ -980,7 +986,7 @@ diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
      MLOG("upscaler %s: %s", cs->key, cs->up_color == UP_COLOR_LINEAR ? "linear input and output, MetalFX in HDR mode" : cs->up_color == UP_COLOR_SRGB ? "sRGB-encoded input, linear output, MetalFX in perceptual mode" :
                              cs->up_color == UP_COLOR_ROOT ? "square-rooted input, linear output (the shader squares): squared into linear, then MetalFX in HDR mode" :
                              cs->up_color == UP_COLOR_SAME ? "no colour conversion: with a display-encoded UNORM input or output, MetalFX in perceptual mode, output not decoded" : "none of the colour shapes MetalFX draws; the game's shader runs");
-@@ -33980,6 +34398,7 @@
+@@ -38828,6 +39254,7 @@
      cs->up_mfx = 2;
      if (!up_mfx_has_keys() || !up_mfx_on()) return 0;
      if (up_mfx_named(cs) && (cs->up_color == UP_COLOR_LINEAR || cs->up_color == UP_COLOR_SRGB || cs->up_color == UP_COLOR_ROOT || cs->up_color == UP_COLOR_SAME)) cs->up_mfx = 1;

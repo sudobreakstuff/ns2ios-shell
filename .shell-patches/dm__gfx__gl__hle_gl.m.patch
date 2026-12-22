@@ -1,7 +1,7 @@
 diff --git a/dm/gfx/gl/hle_gl.m b/dm/gfx/gl/hle_gl.m
 --- a/dm/gfx/gl/hle_gl.m
 +++ b/dm/gfx/gl/hle_gl.m
-@@ -221,6 +221,7 @@
+@@ -225,6 +225,7 @@
  static id<MTLTexture> g_tex0, g_cube0, g_tex3d0, g_arr0, g_uint0, g_tbuf0;   // opaque black for incomplete textures
  static id<MTLSamplerState> g_samp0;
  static id<MTLLibrary> g_lib, g_util;             // the game's shaders; the layer's own (clears)
@@ -9,7 +9,7 @@ diff --git a/dm/gfx/gl/hle_gl.m b/dm/gfx/gl/hle_gl.m
  static const char *g_capture_dir, *g_capture_compiler;
  static uint64_t g_serial = 1;                    // serial of the command buffer being recorded (g_cb); committed ones have lower serials
  static _Atomic uint64_t g_done;                  // highest serial whose command buffer has completed
-@@ -372,10 +373,57 @@
+@@ -376,10 +377,57 @@
      }
      fclose(f);
      qsort(g_sh, g_nsh, sizeof *g_sh, sh_cmp);
@@ -68,7 +68,7 @@ diff --git a/dm/gfx/gl/hle_gl.m b/dm/gfx/gl/hle_gl.m
  
  
  static void dev_init_once(void) {
-@@ -4310,12 +4358,19 @@
+@@ -4431,12 +4479,19 @@
      s->si = sh_find(s->key, frag);
      @autoreleasepool {
          s->no_depth = nil;

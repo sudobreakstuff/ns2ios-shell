@@ -1,7 +1,7 @@
 diff --git a/dm/gfx/nvn/nvn_refl.m b/dm/gfx/nvn/nvn_refl.m
 --- a/dm/gfx/nvn/nvn_refl.m
 +++ b/dm/gfx/nvn/nvn_refl.m
-@@ -50,6 +50,25 @@
+@@ -51,6 +51,25 @@
              r->aid = (uint16_t)aid; r->reg = reg < 0 ? 0 : (uint16_t)reg; r->raw_id = [b[@"raw_id"] boolValue];
              NSString *nm = b[@"msl_name"], *ty = b[@"msl_type"];
              NSString *el; int n = arr_len(ty, &el);

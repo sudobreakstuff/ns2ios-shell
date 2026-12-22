@@ -69,7 +69,11 @@ def adhoc_sig(data, text_size, ident=b'Guest'):
 def build(out, names, fwn='Guest'):
     text, wsegs = [], []
     for n in names:
-        hdr = dict(l[2:].split() for l in open(os.path.join(out, n + '.fixups.tsv')) if l.startswith('# '))
+        hdr = {}
+        for l in open(os.path.join(out, n + '.fixups.tsv')):
+            if l.startswith('# '):
+                parts = l[2:].split()
+                if len(parts) >= 2 and parts[0] not in hdr: hdr[parts[0]] = parts[1]
         te, po = int(hdr['TEXT_END'], 16), int(hdr['PATCH_OFF'], 16)
         img = open(os.path.join(out, n + '.patched.bin'), 'rb').read(); sz = len(img); a, end = r16(te), r16(sz)
         cut = lambda lo, hi: img[lo:min(hi, sz)].ljust(hi - lo, b'\0')

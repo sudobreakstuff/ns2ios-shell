@@ -461,6 +461,135 @@ int main(void) { @autoreleasepool {
         }
         EXPECT("sparse constant: DMPSOIX3 keys match specialized render and compute (and exclude sparse-bound variant)", 1,
                sc == 1 && sv == 3 && rfk && cfk && csk && has_r && has_cf && !has_cs);
+        // dm_sparse_off = true -> false fallback (issue #4112): descriptor cloning, export key, archive lookup/index fallback, and in-process bad-stage memory.
+        MTL4RenderPipelineDescriptor *rFb = (MTL4RenderPipelineDescriptor *)mtl4_desc_sparse_off_false(rFast);
+        MTL4ComputePipelineDescriptor *cdFb = (MTL4ComputePipelineDescriptor *)mtl4_desc_sparse_off_false(cdFast);
+        EXPECT("sparse fallback: mtl4_desc_sparse_off_false flips dm_sparse_off to NO on render & compute", 1,
+               rFb && cdFb && !fd_sparse_off_true(rFb.fragmentFunctionDescriptor) && !fd_sparse_off_true(cdFb.computeFunctionDescriptor) &&
+               arch_key3(rFb) == arch_key3(rSparse) && arch_key3(cdFb) == arch_key3(cdSparse));
+        EXPECT("sparse fallback: nil when already dm_sparse_off = false", 1,
+               mtl4_desc_sparse_off_false(rSparse) == nil && mtl4_desc_sparse_off_false(cdSparse) == nil);
+        // Exporter emits sparse_fallback_key matching arch_key(rFb) for descriptors with dm_sparse_off = true.
+        {
+            Mtl4Export *ex = [Mtl4Export new];
+            ex->libs_map = [NSMutableDictionary dictionary]; ex->lfns_map = [NSMutableDictionary dictionary]; ex->sfns_map = [NSMutableDictionary dictionary];
+            ex->libs_arr = [NSMutableArray array]; ex->lfns_arr = [NSMutableArray array]; ex->sfns_arr = [NSMutableArray array];
+            ex->pipelines = [NSMutableArray array]; ex->seen = [NSMutableSet set];
+            EXPECT("sparse fallback: mtl4_export_add accepts render descriptor", 1, mtl4_export_add(ex, rFast));
+            NSDictionary *pe = ex->pipelines.firstObject;
+            NSString *wantFbHex = [NSString stringWithFormat:@"%016llx", (unsigned long long)arch_key(rFb)];
+            EXPECT("sparse fallback: export includes sparse_fallback_key matching arch_key(rFb)", 1,
+                   pe && [pe[@"sparse_fallback_key"] isEqualToString:wantFbHex] && ![pe[@"key"] isEqualToString:wantFbHex]);
+        }
+        // Build a real metal-tt archive holding ONLY dm_sparse_off = false variants and verify host lookup/index fallback hits with zero compiles and healthy ArchCompat.
+        NSString *spFbDir = [root stringByAppendingPathComponent:@"sparse_fb"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:spFbDir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *spFbArchivePath = [spFbDir stringByAppendingFormat:@"/%@.mtl4a", gpu];
+        NSString *spFbJson = [spFbDir stringByAppendingPathComponent:@"fb.mtl4-json"];
+        NSString *spFbScript = [NSString stringWithFormat:
+            @"{\"libraries\": [{\"label\": \"v1_bp\", \"path\": \"%@/v1_bp.metallib\"}, {\"label\": \"fsp_b\", \"path\": \"%@/fsp_b.metallib\"}, {\"label\": \"csp_b\", \"path\": \"%@/csp_b.metallib\"}],\n"
+            " \"function_descriptors\": {\"library_function_descriptors\": ["
+            "{\"label\": \"v\", \"library\": \"lib:v1_bp\", \"name\": \"main0\"},"
+            "{\"label\": \"f\", \"library\": \"lib:fsp_b\", \"name\": \"main0\"},"
+            "{\"label\": \"c\", \"library\": \"lib:csp_b\", \"name\": \"main0\"}],"
+            "\"specialized_function_descriptors\": ["
+            "{\"label\": \"fs\", \"function_descriptor\": \"fnd:f\", \"constant_values\": [{\"id_type\": \"FunctionConstantIndex\", \"id\": {\"data\": %d}, \"value_type\": \"ConstantBool\", \"value\": {\"data\": false}}]},"
+            "{\"label\": \"cs\", \"function_descriptor\": \"fnd:c\", \"constant_values\": [{\"id_type\": \"FunctionConstantIndex\", \"id\": {\"data\": %d}, \"value_type\": \"ConstantBool\", \"value\": {\"data\": false}}]}]},\n"
+            " \"pipeline_descriptors\": {\"render_pipeline_descriptors\": [{\"vertex_function_descriptor\": \"fnd:v\", \"fragment_function_descriptor\": \"fnd:fs\", \"color_attachments\": ["
+            "{\"pixel_format\":\"Unspecialized\",\"write_mask\":\"Unspecialized\",\"blending_state\":\"Unspecialized\",\"alpha_blend_operation\":\"Unspecialized\",\"rgb_blend_operation\":\"Unspecialized\",\"destination_alpha_blend_factor\":\"Unspecialized\",\"destination_rgb_blend_factor\":\"Unspecialized\",\"source_alpha_blend_factor\":\"Unspecialized\",\"source_rgb_blend_factor\":\"Unspecialized\"},"
+            "{\"pixel_format\":\"Unspecialized\",\"write_mask\":\"Unspecialized\",\"blending_state\":\"Unspecialized\",\"alpha_blend_operation\":\"Unspecialized\",\"rgb_blend_operation\":\"Unspecialized\",\"destination_alpha_blend_factor\":\"Unspecialized\",\"destination_rgb_blend_factor\":\"Unspecialized\",\"source_alpha_blend_factor\":\"Unspecialized\",\"source_rgb_blend_factor\":\"Unspecialized\"},"
+            "{\"pixel_format\":\"Unspecialized\",\"write_mask\":\"Unspecialized\",\"blending_state\":\"Unspecialized\",\"alpha_blend_operation\":\"Unspecialized\",\"rgb_blend_operation\":\"Unspecialized\",\"destination_alpha_blend_factor\":\"Unspecialized\",\"destination_rgb_blend_factor\":\"Unspecialized\",\"source_alpha_blend_factor\":\"Unspecialized\",\"source_rgb_blend_factor\":\"Unspecialized\"},"
+            "{\"pixel_format\":\"Unspecialized\",\"write_mask\":\"Unspecialized\",\"blending_state\":\"Unspecialized\",\"alpha_blend_operation\":\"Unspecialized\",\"rgb_blend_operation\":\"Unspecialized\",\"destination_alpha_blend_factor\":\"Unspecialized\",\"destination_rgb_blend_factor\":\"Unspecialized\",\"source_alpha_blend_factor\":\"Unspecialized\",\"source_rgb_blend_factor\":\"Unspecialized\"},"
+            "{\"pixel_format\":\"Unspecialized\",\"write_mask\":\"Unspecialized\",\"blending_state\":\"Unspecialized\",\"alpha_blend_operation\":\"Unspecialized\",\"rgb_blend_operation\":\"Unspecialized\",\"destination_alpha_blend_factor\":\"Unspecialized\",\"destination_rgb_blend_factor\":\"Unspecialized\",\"source_alpha_blend_factor\":\"Unspecialized\",\"source_rgb_blend_factor\":\"Unspecialized\"},"
+            "{\"pixel_format\":\"Unspecialized\",\"write_mask\":\"Unspecialized\",\"blending_state\":\"Unspecialized\",\"alpha_blend_operation\":\"Unspecialized\",\"rgb_blend_operation\":\"Unspecialized\",\"destination_alpha_blend_factor\":\"Unspecialized\",\"destination_rgb_blend_factor\":\"Unspecialized\",\"source_alpha_blend_factor\":\"Unspecialized\",\"source_rgb_blend_factor\":\"Unspecialized\"},"
+            "{\"pixel_format\":\"Unspecialized\",\"write_mask\":\"Unspecialized\",\"blending_state\":\"Unspecialized\",\"alpha_blend_operation\":\"Unspecialized\",\"rgb_blend_operation\":\"Unspecialized\",\"destination_alpha_blend_factor\":\"Unspecialized\",\"destination_rgb_blend_factor\":\"Unspecialized\",\"source_alpha_blend_factor\":\"Unspecialized\",\"source_rgb_blend_factor\":\"Unspecialized\"},"
+            "{\"pixel_format\":\"Unspecialized\",\"write_mask\":\"Unspecialized\",\"blending_state\":\"Unspecialized\",\"alpha_blend_operation\":\"Unspecialized\",\"rgb_blend_operation\":\"Unspecialized\",\"destination_alpha_blend_factor\":\"Unspecialized\",\"destination_rgb_blend_factor\":\"Unspecialized\",\"source_alpha_blend_factor\":\"Unspecialized\",\"source_rgb_blend_factor\":\"Unspecialized\"}]}],"
+            "\"compute_pipeline_descriptors\": [{\"compute_function_descriptor\": \"fnd:cs\"}]}}\n",
+            msl, msl, msl, DMSH_SPARSE_OFF_FC, DMSH_SPARSE_OFF_FC];
+        put(spFbJson, spFbScript);
+        NSOperatingSystemVersion osV = NSProcessInfo.processInfo.operatingSystemVersion;
+        NSString *osMin = [NSString stringWithFormat:@"%ld.0", (long)osV.majorVersion];
+        int fbRc = sh([NSString stringWithFormat:@"xcrun -sdk macosx metal-tt -arch %@ -macos-version-min %@ %@ -o %@ > %@/fb_tt.log 2>&1", gpu, osMin, spFbJson, spFbArchivePath, spFbDir]);
+        EXPECT("sparse fallback: metal-tt built dm_sparse_off=false archive", 0, fbRc);
+        if (!fbRc) {
+            id<MTL4Archive> fbArch = arch_file_ok(spFbArchivePath) ? [g_dev newArchiveWithURL:[NSURL fileURLWithPath:spFbArchivePath] error:nil] : nil;
+            EXPECT("sparse fallback: archive opened", 1, fbArch != nil);
+            if (fbArch) {
+                uint64_t fbKeys[2] = {arch_key3(rFb), arch_key3(cdFb)};
+                NSData *fbKeyData = [NSData dataWithBytes:fbKeys length:sizeof fbKeys];
+                nvn_hmap savedIx3 = g_arch_ix3;
+                g_arch_ix3 = (nvn_hmap){.klen = sizeof(uint64_t)};
+                NSArray<id<MTL4Archive>> *savedBundles = g_arch_bundles; NSString *savedBdir = g_bundle_dir; int savedWhole = g_arch_bundle_whole;
+                arch_bundle_index(fbArch, @"fb.mtl4a", 128, fbKeyData, 3);
+                g_arch_bundles = @[fbArch]; g_bundle_dir = spFbDir; g_arch_bundle_whole = 1;
+                MTL4PipelineDescriptor *usedR = nil, *usedC = nil;
+                EXPECT("sparse fallback: arch_index_has_sparse hits render fallback via DMPSOIX3", 1, arch_index_has_sparse(rFast, 0, NULL, NULL, &usedR) && usedR != nil);
+                EXPECT("sparse fallback: arch_index_has_sparse hits compute fallback via DMPSOIX3", 1, arch_index_has_sparse(cdFast, 1, NULL, NULL, &usedC) && usedC != nil);
+                MTL4PipelineDescriptor *luR = nil, *luC = nil;
+                EXPECT("sparse fallback: arch_lookup_sparse_ex hits render fallback", 1, arch_lookup_sparse_ex(rFast, 0, NULL, NULL, &luR) != nil && luR != nil);
+                EXPECT("sparse fallback: arch_lookup_sparse_ex hits compute fallback", 1, arch_lookup_sparse_ex(cdFast, 1, NULL, NULL, &luC) != nil && luC != nil);
+                ArchCompat *c = objc_getAssociatedObject(fbArch, &g_arch_compat_tag);
+                EXPECT("sparse fallback: ArchCompat stays healthy (>= 0) after miss-then-fallback hit", 1, !c || atomic_load(&c->state) >= 0);
+                // pso_bundle_covers probe succeeds when the bundled archive holds dm_sparse_off = false fallback base.
+                put([spFbDir stringByAppendingPathComponent:@"prebuilt.tsv"], pre_stamp(@"v1\tfsp\n", 0));
+                EXPECT("sparse fallback: pso_bundle_covers accepts fallback base", 1, pso_bundle_covers(@[@[@"v1", @"fsp"]], pre_stamp(@"v1\tfsp\n", 0), 0, nil));
+                // In-process bad-stage memory records crashing sparse stage and matches future descriptors with it.
+                EXPECT("sparse fallback: initially not marked bad", 0, sparse_desc_known_bad(rFast));
+                sparse_desc_mark_bad(rFast);
+                EXPECT("sparse fallback: marked bad after crash", 1, sparse_desc_known_bad(rFast));
+                EXPECT("sparse fallback: does not mark unrelated compute shader bad", 0, sparse_desc_known_bad(cdFast));
+                nvn_hm_clear(&g_sparse_bad, NULL);
+                nvn_hm_clear(&g_arch_ix3, NULL);
+                g_arch_ix3 = savedIx3;
+                g_arch_bundles = savedBundles; g_bundle_dir = savedBdir; g_arch_bundle_whole = savedWhole;
+            }
+        }
+    }
+    // Pool read-mark specialization (dm_pool_mark_off) in compute shaders (#4162): pso_offline.py bundles both marks-on (false) and steady-frame marks-off (true)
+    // variants for C rows listed in --manifest, while keeping map-only shaders single-variant (marks-on only) so undispatched kernels are not doubled.
+    NSString *cs_pm_m = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\nconstant bool dm_pool_mark_off [[function_constant(%d)]];\n"
+        "kernel void main0(device uint *out [[buffer(0)]]) { out[0] = (!is_function_constant_defined(dm_pool_mark_off) || !dm_pool_mark_off) ? 1u : 2u; }\n", DMSH_POOL_MARK_FC];
+    NSString *cs_pm_u = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\nconstant bool dm_pool_mark_off [[function_constant(%d)]];\n"
+        "kernel void main0(device uint *out [[buffer(0)]]) { out[0] = (!is_function_constant_defined(dm_pool_mark_off) || !dm_pool_mark_off) ? 3u : 4u; }\n", DMSH_POOL_MARK_FC];
+    if (!lib(msl, @"cpm_m_b", cs_pm_m) && !lib(msl, @"cpm_u_b", cs_pm_u)) {
+        put([msl stringByAppendingPathComponent:@"cpm_m_b.json"], [NSString stringWithFormat:@"{\"chain\": \"%s\", \"stage\": \"cs\", \"entry\": \"main0\"}", DMSH_CHAIN]);
+        put([msl stringByAppendingPathComponent:@"cpm_u_b.json"], [NSString stringWithFormat:@"{\"chain\": \"%s\", \"stage\": \"cs\", \"entry\": \"main0\"}", DMSH_CHAIN]);
+        put([tables stringByAppendingPathComponent:@"pm_pairs.tsv"], @"v1\tf1\n");
+        put([tables stringByAppendingPathComponent:@"pm_map.tsv"], @"p\t0\tcompute\tcpm_m\ts\np\t1\tcompute\tcpm_u\ts\n");
+        put([tables stringByAppendingPathComponent:@"pm_manifest.tsv"], @"C\tcpm_m_b\n");
+        NSString *pmOut = [root stringByAppendingPathComponent:@"pm_compute"];
+        int rc = sh([NSString stringWithFormat:@"python3 %@ --platform macos --gpu %@ --msl %@ --pairs %@/pm_pairs.tsv --shader-map %@/pm_map.tsv --manifest %@/pm_manifest.tsv --out %@ --work %@/pm-work --depth gl > %@/pso_pm.log 2>&1",
+                     tool, gpu, msl, tables, tables, tables, pmOut, root, root]);
+        EXPECT("pool-mark compute: pso_offline.py made the archive", 0, rc);
+        if (rc) fprintf(stderr, "%s\n", [NSString stringWithContentsOfFile:[root stringByAppendingPathComponent:@"pso_pm.log"] encoding:NSUTF8StringEncoding error:nil].UTF8String);
+        NSString *pmPath = [pmOut stringByAppendingFormat:@"/%@.mtl4a", gpu];
+        id<MTL4Archive> pmArchive = arch_file_ok(pmPath) ? [g_dev newArchiveWithURL:[NSURL fileURLWithPath:pmPath] error:nil] : nil;
+        EXPECT("pool-mark compute: archive opened", 1, pmArchive != nil);
+        id<MTLLibrary> ml = lib_from_file([msl stringByAppendingPathComponent:@"cpm_m_b.metallib"], NULL);
+        id<MTLLibrary> ul = lib_from_file([msl stringByAppendingPathComponent:@"cpm_u_b.metallib"], NULL);
+        id<MTLFunction> mf = fn_load(ml, @"main0", NULL), uf = fn_load(ul, @"main0", NULL);
+        MTL4ComputePipelineDescriptor *mOn = [MTL4ComputePipelineDescriptor new]; mOn.computeFunctionDescriptor = fn4_of_b(mf, FN_OFF_BORDER | FN_OFF_SPARSE);
+        MTL4ComputePipelineDescriptor *mOff = [MTL4ComputePipelineDescriptor new]; mOff.computeFunctionDescriptor = fn4_of_b(mf, FN_OFF_BORDER | FN_OFF_POOL_MARK | FN_OFF_SPARSE);
+        MTL4ComputePipelineDescriptor *uOn = [MTL4ComputePipelineDescriptor new]; uOn.computeFunctionDescriptor = fn4_of_b(uf, FN_OFF_BORDER | FN_OFF_SPARSE);
+        MTL4ComputePipelineDescriptor *uOff = [MTL4ComputePipelineDescriptor new]; uOff.computeFunctionDescriptor = fn4_of_b(uf, FN_OFF_BORDER | FN_OFF_POOL_MARK | FN_OFF_SPARSE);
+        EXPECT("pool-mark compute: manifest kernel hits both marks-on and steady marks-off in archive",
+               1, pmArchive && [pmArchive newComputePipelineStateWithDescriptor:mOn error:nil] != nil && [pmArchive newComputePipelineStateWithDescriptor:mOff error:nil] != nil);
+        EXPECT("pool-mark compute: map-only kernel has marks-on only (not doubled)",
+               1, pmArchive && [pmArchive newComputePipelineStateWithDescriptor:uOn error:nil] != nil && [pmArchive newComputePipelineStateWithDescriptor:uOff error:nil] == nil);
+        int pc = 0, pv = 0; NSData *pk = arch_keys_read_ver(arch_keys_path(pmPath), &pc, &pv);
+        uint64_t km_on = arch_key3(mOn), km_off = arch_key3(mOff), ku_on = arch_key3(uOn), ku_off = arch_key3(uOff);
+        int has_m_on = 0, has_m_off = 0, has_u_on = 0, has_u_off = 0;
+        if (pk) {
+            const uint64_t *kv = pk.bytes;
+            for (NSUInteger i = 0; i < pk.length / sizeof(uint64_t); i++) {
+                if (kv[i] == km_on) has_m_on = 1;
+                if (kv[i] == km_off) has_m_off = 1;
+                if (kv[i] == ku_on) has_u_on = 1;
+                if (kv[i] == ku_off) has_u_off = 1;
+            }
+        }
+        EXPECT("pool-mark compute: DMPSOIX3 keys include manifest marks-on/off and map-only marks-on (excluding map-only marks-off)",
+               1, pc == 1 && pv == 3 && km_on && km_off && ku_on && ku_off && km_on != km_off && has_m_on && has_m_off && has_u_on && !has_u_off);
     }
     EXPECT("batched archive: full coverage stamp preserved", 1, [[NSString stringWithContentsOfFile:[batched stringByAppendingPathComponent:@"prebuilt.tsv"] encoding:NSUTF8StringEncoding error:nil]
             isEqualToString:[NSString stringWithContentsOfFile:[bundle stringByAppendingPathComponent:@"prebuilt.tsv"] encoding:NSUTF8StringEncoding error:nil]]);
